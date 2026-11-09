@@ -1,0 +1,1363 @@
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+from ..adb import Adb, AdbError
+from ..ad_actions import is_next_ad_label
+from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
+from ..control import Control
+from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
+from ..runlog import RunLog
+from ..screen import Snapshot, Target, capture
+from ..ui import Bounds, normalize_loose
+from ..vision import find_corner_buttons, find_next_arrows, find_x_close
+
+AD_OUTCOMES = frozenset({"ad_closed", "ad_ended", "ad_timeout"})
+
+
+class RewardTargetReached(Exception):
+    """Raised inside collect() once --stop-after rewards have been collected."""
+
+
+@dataclass
+class CollectResult:
+    app: str
+    package: str
+    launched: bool = False
+    candidates: list[str] = field(default_factory=list)
+    tapped: list[str] = field(default_factory=list)
+    ads_closed: int = 0
+    rewards: int = 0
+    errors: list[str] = field(default_factory=list)
+    skipped_reason: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "app": self.app,
+            "package": self.package,
+            "launched": self.launched,
+            "candidates": self.candidates,
+            "tapped": self.tapped,
+            "ads_closed": self.ads_closed,
+            "rewards": self.rewards,
+            "errors": self.errors,
+            "skipped_reason": self.skipped_reason,
+        }
+
+
+class BaseApp:
+    key = ""
+    name = ""
+    package = ""
+    use_nodes = False
+    collection_tabs: tuple[str, ...] = ()
+    tab_points: dict[str, tuple[int, int]] = {}
+    reward_terms: tuple[str, ...] = ()
+    avoid_terms: tuple[str, ...] = ()
+    exact_terms: tuple[str, ...] = ()
+    unavailable_pairs: tuple[tuple[str, str], ...] = ()
+    status_terms: tuple[str, ...] = (
+        "準備中",
+        "距離下次",
+        "還有",
+        "分鐘",
+        "小時",
+        "剩餘",
+        "已結束",
+        "尚未開始",
+        "活動期間",
+        "今日已",
+        "今天還可以",
+        "明日再",
+        "明天恢復",
+        "下次抽獎",
+    )
+    popup_safe_terms: tuple[str, ...] = (
+        "以後再說",
+        "下次再說",
+        "今日不再提醒",
+        "不再提醒",
+        "No thanks",
+        "Not now",
+    )
+    popup_context_terms: tuple[str, ...] = (
+        "知道了",
+        "稍後",
+        "不同意",
+        "Later",
+    )
+    popup_generic_terms: tuple[str, ...] = (
+        "關閉",
+        "略過",
+        "跳過",
+        "Close",
+        "Skip",
+    )
+    popup_terms: tuple[str, ...] = popup_safe_terms
+    close_terms: tuple[str, ...] = (
+        "關閉",
+        "略過",
+        "跳過",
+        "關閉廣告",
+        "Close",
+        "Skip",
+        "Skip Ad",
+        "Dismiss",
+        "[close]",
+    )
+    ad_markers: tuple[str, ...] = (
+        "廣告",
+        "觀看廣告",
+        "觀看影片",
+        "Sponsored",
+        "Learn more",
+        "LEARN MORE",
+        "Skip Ad",
+        "廣告剩餘",
+        "[close]",
+    )
+    ad_hard_markers: tuple[str, ...] = (
+        "Sponsored",
+        "Skip Ad",
+        "廣告剩餘",
+        # Reward-countdown banners of in-activity ads ("29s left to be rewarded",
+        # run_20261109_132246: the ad played inside jp.paddleinc.walk.MainActivity).
+        "to be rewarded",
+        "rewarded in",
+        "秒後獲得獎勵",
+        "秒後可獲得獎勵",
+        "秒後可領取獎勵",
+    )
+    # Words of a "watch an ad" button: if the app's tab bar is gone right after
+    # tapping one, an ad is playing even when no marker can be read.
+    ad_button_words: tuple[str, ...] = ("廣告", "影片", "watch", "video")
+    chrome_terms: tuple[str, ...] = ()
+    page_markers: tuple[str, ...] = ()
+    confirm_terms: tuple[str, ...] = (
+        "確定", "確認", "知道了", "OK", "Got it", "Continue", "繼續", "領取", "關閉",
+    )
+    dialog_terms: tuple[str, ...] = ("恭喜", "成功", "已獲得", "獲得獎勵", "已領取", "您獲得了")
+    external_packages: tuple[str, ...] = (
+        "com.android.vending",
+        "com.google.android.packageinstaller",
+        "com.android.chrome",
+        "com.kiwibrowser.browser",
+        "org.mozilla.firefox",
+    )
+    max_rewards = 5
+    max_repeat_per_target = 2
+    max_next_ads = 8
+    BASE_WIDTH = 1220
+    BASE_HEIGHT = 2712
+    launch_wait = 6.0
+    settle_wait = 2.0
+    ad_min_watch = 8.0
+    ad_timeout = 90.0
+    poll_interval = 2.0
+    ocr_scale = 2.0
+
+    def __init__(self, adb: Adb, logger: RunLog, control: Control | None = None):
+        self.adb = adb
+        self.logger = logger
+        self.control = control or Control(enabled=False)
+        self.out_dir = logger.app_dir(self.key)
+        self.width, self.height = adb.screen_size()
+
+    def scale_point(self, pt: tuple[int, int]) -> tuple[int, int]:
+        x, y = pt
+        return (
+            round(x * self.width / self.BASE_WIDTH),
+            round(y * self.height / self.BASE_HEIGHT),
+        )
+
+    def _point_in_screen(self, pt: tuple[int, int]) -> bool:
+        x, y = pt
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    def _dims(self, snapshot: Snapshot | None) -> tuple[int, int]:
+        """Size of the given screenshot (landscape ads rotate it); falls back to wm size."""
+        if snapshot is None:
+            return self.width, self.height
+        return snapshot.size((self.width, self.height))
+
+    def _valid_tap_bounds(
+        self,
+        bounds: Bounds,
+        max_area_ratio: float = 0.35,
+        size: tuple[int, int] | None = None,
+    ) -> bool:
+        width, height = size or (self.width, self.height)
+        return (
+            bounds.width > 0
+            and bounds.height > 0
+            and bounds.x1 >= 0
+            and bounds.y1 >= 0
+            and bounds.x2 <= width
+            and bounds.y2 <= height
+            and bounds.area <= int(width * height * max_area_ratio)
+        )
+
+    @property
+    def tab_avoid(self) -> tuple[str, ...]:
+        return tuple(self.tab_points.keys()) + tuple(self.collection_tabs)
+
+    def launch(self) -> bool:
+        self.logger.console(f"[{self.name}] 啟動 {self.package}")
+        self.logger.event("launch", app=self.key, package=self.package)
+        try:
+            # Wake the screen; if it is locked, wait for the user instead of failing.
+            self._wait_until_usable()
+            self.adb.launch(self.package)
+            foreground = self.adb.wait_for_package(self.package, timeout=self.launch_wait + 6)
+            if foreground.package != self.package:
+                self.logger.console(f"[{self.name}] 目前前景為 {foreground.component or 'unknown'}")
+                return False
+            time.sleep(self.launch_wait)
+            return True
+        except AdbError as exc:
+            self.logger.event("launch_error", app=self.key, error=str(exc))
+            raise
+
+    def _notify_user(self, message: str) -> None:
+        self.logger.console(f"[{self.name}] {message}")
+        self.logger.event("user_notice", app=self.key, message=message)
+        self.control.set_status(message)
+
+    def _wait_until_usable(self) -> None:
+        waiter = getattr(self.adb, "wait_until_usable", None)
+        if callable(waiter):
+            waiter(self.control.checkpoint, self._notify_user)
+        else:  # simple test doubles
+            self.adb.wake()
+
+    def capture(self, label: str) -> Snapshot:
+        self.control.checkpoint()
+        paused = getattr(self.control, "paused_seconds", 0.0)
+        if paused > getattr(self, "_paused_seen", 0.0):
+            # Back from a pause: the screen may have turned off or locked meanwhile.
+            self._paused_seen = paused
+            self._wait_until_usable()
+        self.adb.collapse_statusbar()
+        # A run-wide sequence number keeps every screenshot: labels such as ad_00 or
+        # popup_0 restart on each call and used to overwrite earlier evidence.
+        self._shot_seq = getattr(self, "_shot_seq", 0) + 1
+        return capture(
+            self.adb,
+            self.out_dir,
+            f"{self._shot_seq:03d}_{label}",
+            self.logger,
+            use_ui_tree=self.use_nodes,
+            ocr_scale=self.ocr_scale,
+        )
+
+    def ensure_ready(self) -> None:
+        for index in range(4):
+            snapshot = self.capture(f"ready_{index}")
+            text = normalize_loose(snapshot.ocr.text)
+            if self._looks_like_ad(snapshot):
+                self.logger.console(f"[{self.name}] 啟動時偵測到廣告，先關閉")
+                self.logger.event("startup_ad", app=self.key)
+                self.handle_ad()
+                continue
+            if not self._has_app_chrome(snapshot) and any(
+                normalize_loose(marker) in text for marker in self.page_markers if marker
+            ):
+                self.logger.console(f"[{self.name}] 回到主畫面")
+                self.logger.event("recover_from_page", app=self.key)
+                self.adb.keyevent("BACK")
+                time.sleep(1.2)
+                self.recover_if_needed()
+                continue
+            if self._has_app_chrome(snapshot) or not self.page_markers:
+                return
+            time.sleep(2)
+        return
+
+    def _has_dialog_context(self, snapshot: Snapshot) -> bool:
+        if snapshot.tree is None:
+            return False
+        for node in snapshot.tree.nodes:
+            cls = node.cls.casefold()
+            if "dialog" in cls or "popupwindow" in cls or "alertdialog" in cls:
+                return True
+        return False
+
+    def _next_click_allowed(self, ad_seen: bool, elapsed: float) -> bool:
+        return bool(ad_seen) and elapsed >= self.ad_min_watch
+
+    def _after_ad_cleanup(self) -> None:
+        """Close the app's own reward dialog left after an ad ("您獲得了BTC！ / 關閉").
+
+        It stayed on screen in run_20261109_132246, hiding the next reward button.
+        """
+        try:
+            self.dismiss_popups()
+        except AdbError as exc:
+            self.logger.event("after_ad_cleanup_error", app=self.key, error=str(exc))
+
+    # Title words of the app's own help / explanation dialog. It appears instead
+    # of an ad when none is available; it is closed but never counted as a reward.
+    info_dialog_terms: tuple[str, ...] = ()
+    info_dialog_retries = 1
+    info_retry_wait = 8.0
+    info_close_terms: tuple[str, ...] = ("關閉", "知道了", "確定", "OK", "Close")
+
+    def _find_info_dialog_close(self, snapshot: Snapshot) -> Target | None:
+        if not self.info_dialog_terms:
+            return None
+        width, height = self._dims(snapshot)
+        wanted = [normalize_loose(term) for term in self.info_dialog_terms if term]
+        anchor = next(
+            (line for line in snapshot.ocr.lines if any(term in normalize_loose(line.text) for term in wanted)),
+            None,
+        )
+        if anchor is None:
+            return None
+        closers = {normalize_loose(term) for term in self.info_close_terms}
+        for line in snapshot.ocr.lines:
+            cx, cy = line.center
+            if normalize_loose(line.text) not in closers:
+                continue
+            if not (width * 0.2 <= cx <= width * 0.8):
+                continue
+            if not (anchor.bounds.y1 < cy <= anchor.bounds.y2 + height * 0.6):
+                continue
+            return Target(text=line.text, bounds=line.bounds, score=100, source="info_dialog_close")
+        return None
+
+    def _find_popup_target(self, snapshot: Snapshot) -> Target | None:
+        info_close = self._find_info_dialog_close(snapshot)
+        if info_close is not None:
+            return info_close
+        target = snapshot.find(self.popup_safe_terms, avoid=(), prefer_nodes=self.use_nodes)
+        if target is None and self._has_dialog_context(snapshot):
+            target = snapshot.find(
+                self.popup_context_terms + self.popup_generic_terms,
+                avoid=(),
+                prefer_nodes=self.use_nodes,
+            )
+        if target is None and not self._looks_like_ad(snapshot):
+            # Reward dialogs ("恭喜…／您獲得了…" with 確定/關閉) are popups too.
+            target = self._find_dialog_confirm(snapshot)
+        if target is not None and not self._valid_tap_bounds(
+            target.bounds, max_area_ratio=0.25, size=self._dims(snapshot)
+        ):
+            self.logger.event("popup_invalid_bounds", app=self.key, text=target.text)
+            return None
+        return target
+
+    def dismiss_popups(self) -> None:
+        for index in range(3):
+            snapshot = self.capture(f"popup_{index}")
+            target = self._find_popup_target(snapshot)
+            if target is None:
+                return
+            self.logger.console(f"[{self.name}] 關閉彈窗：{target.text!r}")
+            self.logger.event("dismiss_popup", app=self.key, text=target.text, center=target.center)
+            self.adb.tap(*target.center)
+            time.sleep(1.5)
+
+    def open_tab(self, tab: str) -> bool:
+        snapshot = self.capture(f"tab_{tab}_before")
+        target = snapshot.find([tab], avoid=(), prefer_nodes=self.use_nodes)
+        if target is not None:
+            if not self._valid_tap_bounds(target.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
+                self.logger.event("tab_invalid_bounds", app=self.key, tab=tab, center=target.center)
+                return False
+            self.logger.console(f"[{self.name}] 切換頁籤：{tab}")
+            self.logger.event("open_tab", app=self.key, tab=tab, source=target.source, center=target.center)
+            self.adb.tap(*target.center)
+        else:
+            if not self._has_app_chrome(snapshot):
+                self.logger.console(f"[{self.name}] 找不到頁籤 {tab!r}，且目前不是主畫面，略過")
+                self.logger.event("tab_not_found_no_chrome", app=self.key, tab=tab)
+                return False
+            raw_point = self.tab_points.get(tab)
+            if raw_point is None:
+                self.logger.console(f"[{self.name}] 找不到頁籤 {tab!r}，略過")
+                self.logger.event("tab_not_found", app=self.key, tab=tab)
+                return False
+            point = self.scale_point(raw_point)
+            if not self._point_in_screen(point):
+                self.logger.console(f"[{self.name}] 頁籤座標超出畫面，略過：{point}")
+                self.logger.event("tab_fallback_out_of_bounds", app=self.key, tab=tab, center=point)
+                return False
+            self.logger.console(f"[{self.name}] 頁籤 {tab!r} 使用備用座標 {point}")
+            self.logger.event("open_tab_fallback", app=self.key, tab=tab, center=point)
+            self.adb.tap(*point)
+        time.sleep(1.8)
+        foreground = self.adb.foreground()
+        if foreground.package != self.package:
+            self.logger.console(f"[{self.name}] 切換頁籤後前景變成 {foreground.component}")
+            self.recover_to_app()
+        return True
+
+    def recover_to_app(self) -> None:
+        try:
+            self.adb.launch(self.package)
+            self.adb.wait_for_package(self.package, timeout=8)
+            time.sleep(1.5)
+        except AdbError as exc:
+            self.logger.event("recover_error", app=self.key, error=str(exc))
+
+    attempt_grid = 60
+    attempt_text_chars = 6
+
+    @classmethod
+    def _attempt_key(cls, candidate: Target) -> str:
+        """Key for the per-button repeat limit.
+
+        OCR jitters by a few pixels and misreads tails ("…BTC" / "…BTO"), so an
+        exact text+center key let the same button escape max_repeat_per_target.
+        Use the start of the label and a coarse grid cell instead.
+        """
+        cx, cy = candidate.center
+        grid = cls.attempt_grid
+        prefix = normalize_loose(candidate.text)[: cls.attempt_text_chars]
+        return f"{prefix}@{round(cx / grid)},{round(cy / grid)}"
+
+    no_effect_recheck_wait = 3.0
+
+    def _term_priority(self, candidate: Target) -> int:
+        """Index of the first reward term the label matches (lower = tap first)."""
+        label = normalize_loose(candidate.text)
+        exact = {normalize_loose(term) for term in self.exact_terms if term}
+        for index, term in enumerate(self.reward_terms):
+            value = normalize_loose(term)
+            if not value:
+                continue
+            if (value in exact and label == value) or (value not in exact and value in label):
+                return index
+        return len(self.reward_terms)
+
+    def _still_offered(self, candidate: Target, after: Snapshot) -> bool:
+        """The same button is still on screen after tapping it."""
+        key = self._attempt_key(candidate)
+        return any(
+            self._attempt_key(other) == key
+            for other in after.candidates(
+                self.reward_terms,
+                avoid=self.avoid_terms,
+                prefer_nodes=self.use_nodes,
+                exact_terms=self.exact_terms,
+            )
+        )
+
+    def _pick_reward(self, snapshot: Snapshot, attempts: dict[str, int]) -> Target | None:
+        candidates = snapshot.candidates(
+            self.reward_terms,
+            avoid=self.avoid_terms,
+            prefer_nodes=self.use_nodes,
+            exact_terms=self.exact_terms,
+        )
+        # reward_terms is ordered by priority. Sorting only by match score let an
+        # exact short label ("GET" on a stamp icon) beat BITWALK's main button
+        # "收看廣告影片…" (prefix match) in run_20261109_131612.
+        candidates = sorted(candidates, key=self._term_priority)
+        seen_centers: set[tuple[int, int]] = set()
+        page_text = normalize_loose(snapshot.ocr.text)
+        for candidate in candidates:
+            label = normalize_loose(candidate.text)
+            if not label:
+                continue
+            if is_unsafe_reward_text(candidate.text):
+                self.logger.event("skip_unsafe_cta", app=self.key, text=candidate.text)
+                continue
+            if any(normalize_loose(term) in label for term in self.status_terms if term):
+                self.logger.event("skip_status_text", app=self.key, text=candidate.text)
+                continue
+            if any(
+                normalize_loose(term) in label and normalize_loose(marker) in page_text
+                for term, marker in self.unavailable_pairs
+                if term and marker
+            ):
+                self.logger.event("skip_unavailable", app=self.key, text=candidate.text)
+                continue
+            center = candidate.center
+            if center in seen_centers:
+                continue
+            seen_centers.add(center)
+            if attempts.get(self._attempt_key(candidate), 0) >= self.max_repeat_per_target:
+                continue
+            width, height = self._dims(snapshot)
+            if candidate.bounds.y1 < int(height * 0.035) or candidate.bounds.y2 > int(height * 0.99):
+                continue
+            if not self._valid_tap_bounds(candidate.bounds, size=(width, height)):
+                self.logger.event("skip_invalid_bounds", app=self.key, text=candidate.text)
+                continue
+            return candidate
+        return None
+
+    def _reward_done(self, result: CollectResult, kind: str) -> None:
+        """Count one collected reward (a finished ad or a confirmed reward dialog)."""
+        result.rewards += 1
+        target = getattr(self, "_reward_target", None)
+        self.logger.event("reward_collected", app=self.key, kind=kind, count=result.rewards, target=target)
+        progress = f"{result.rewards}/{target}" if target else str(result.rewards)
+        self.logger.console(f"[{self.name}] 已收取獎勵 {progress}")
+        self.control.set_status(f"{self.name}：已收取 {progress} 個獎勵")
+        if target and result.rewards >= target:
+            raise RewardTargetReached
+
+    def collect(
+        self,
+        dry_run: bool = False,
+        max_rewards: int | None = None,
+        stop_after: int | None = None,
+    ) -> CollectResult:
+        self.control.checkpoint()
+        result = CollectResult(app=self.key, package=self.package)
+        # Kept on the app so a stop / error / Ctrl+C can still report what was collected.
+        self.last_result = result
+        self._reward_target = stop_after if stop_after and stop_after > 0 else None
+        try:
+            self._collect_tabs(result, dry_run, max_rewards)
+        except RewardTargetReached:
+            self.logger.console(f"[{self.name}] 已收滿 {result.rewards} 個獎勵，停止")
+            self.logger.event("reward_target_reached", app=self.key, rewards=result.rewards)
+            result.skipped_reason = ""
+        return result
+
+    no_candidate_retries = 2
+
+    def _recover_main_screen(self, snapshot: Snapshot) -> bool:
+        """Try to get back to the app's main screen. Returns False when the main
+        screen is already showing (so looking again would not change anything)."""
+        if self._looks_like_ad(snapshot):
+            self.logger.event("leftover_ad", app=self.key, foreground=snapshot.foreground.component)
+            self.handle_ad()
+            self._after_ad_cleanup()
+            return True
+        if self._looks_like_dialog(snapshot) or not self._has_app_chrome(snapshot):
+            self.logger.event("recover_main_screen", app=self.key, foreground=snapshot.foreground.component)
+            self.dismiss_popups()
+            if not self._has_app_chrome(self.capture("recover_check")):
+                self.adb.keyevent("BACK")
+                time.sleep(1.5)
+                self.recover_if_needed()
+            return True
+        return False
+
+    def _collect_tabs(self, result: CollectResult, dry_run: bool, max_rewards: int | None) -> None:
+        limit = self.max_rewards if max_rewards is None else max_rewards
+        if not self.launch():
+            result.errors.append("app did not reach the foreground")
+            return
+        result.launched = True
+        self.ensure_ready()
+        self.dismiss_popups()
+
+        attempts: dict[str, int] = {}
+        info_hits: dict[str, int] = {}  # "no ad available" help dialogs per button
+        for tab in self.collection_tabs or ("",):
+            if tab:
+                self.open_tab(tab)
+                self.dismiss_popups()
+            for index in range(limit):
+                snapshot = self.capture(f"collect_{tab or 'home'}_{index}")
+                candidate = self._pick_reward(snapshot, attempts)
+                retries = 0
+                while candidate is None and retries < self.no_candidate_retries:
+                    # The screen may still be an ad end card, a dialog or a page
+                    # left by the previous reward: recover and look again before
+                    # deciding that nothing is left to collect on this tab.
+                    retries += 1
+                    if not self._recover_main_screen(snapshot):
+                        break
+                    snapshot = self.capture(f"collect_{tab or 'home'}_{index}_retry{retries}")
+                    candidate = self._pick_reward(snapshot, attempts)
+                if candidate is None:
+                    result.skipped_reason = result.skipped_reason or "no reward candidate on screen"
+                    self.logger.event(
+                        "no_reward",
+                        app=self.key,
+                        tab=tab,
+                        ocr_text=snapshot.ocr.text[-1200:],
+                    )
+                    break
+                result.candidates.append(candidate.text)
+                key = self._attempt_key(candidate)
+                count = attempts.get(key, 0)
+                if count >= self.max_repeat_per_target:
+                    break
+                if dry_run:
+                    self.logger.console(f"[{self.name}] [DRY-RUN] 可點擊：{candidate.text!r} @ {candidate.center}")
+                    self.logger.event("dry_run_candidate", app=self.key, text=candidate.text, center=candidate.center)
+                    attempts[key] = count + 1
+                    break
+                attempts[key] = count + 1
+                self.logger.console(f"[{self.name}] 點擊：{candidate.text!r} @ {candidate.center}")
+                self.logger.event(
+                    "tap_reward",
+                    app=self.key,
+                    tab=tab,
+                    text=candidate.text,
+                    center=candidate.center,
+                    source=candidate.source,
+                )
+                self.adb.tap(*candidate.center)
+                result.tapped.append(candidate.text)
+                self.control.set_status(
+                    f"{self.name}：已收取 {result.rewards} 個，正在處理第 {len(result.tapped)} 次點擊"
+                )
+                self._last_after = None
+                label = normalize_loose(candidate.text)
+                expect_ad = any(normalize_loose(word) in label for word in self.ad_button_words if word)
+                outcome = self.after_reward(snapshot, f"after_{tab or 'home'}_{index}", expect_ad=expect_ad)
+                if outcome in AD_OUTCOMES:
+                    info_hits.pop(key, None)
+                    if outcome in ("ad_closed", "ad_ended"):
+                        result.ads_closed += 1
+                    self._after_ad_cleanup()
+                    if outcome in ("ad_closed", "ad_ended"):
+                        self._reward_done(result, "ad")
+                elif outcome == "confirmed":
+                    self._reward_done(result, "confirmed")
+                elif outcome == "info_dialog":
+                    info_hits[key] = info_hits.get(key, 0) + 1
+                    if info_hits[key] > self.info_dialog_retries:
+                        attempts[key] = self.max_repeat_per_target
+                        self.logger.console(f"[{self.name}] 這個按鈕暫時沒有廣告可看，先略過：{candidate.text!r}")
+                        self.logger.event("ad_unavailable", app=self.key, tab=tab, text=candidate.text)
+                    else:
+                        self.logger.console(f"[{self.name}] 等 {self.info_retry_wait:g} 秒後再試一次")
+                        time.sleep(self.info_retry_wait)
+                    continue
+                time.sleep(1.2)
+                after = self._last_after
+                if outcome in ("no_change", "changed") and after is not None and self._still_offered(candidate, after):
+                    # Ads can take a few seconds to load: look once more before
+                    # deciding the tap did nothing.
+                    time.sleep(self.no_effect_recheck_wait)
+                    recheck = self.capture(f"recheck_{tab or 'home'}_{index}")
+                    late_ad = self._looks_like_ad(recheck)
+                    if late_ad or (expect_ad and not self._has_app_chrome(recheck)):
+                        self.logger.event("ad_detected_late", app=self.key, foreground=recheck.foreground.component)
+                        late_outcome = self.handle_ad(assume_ad=not late_ad)
+                        if late_outcome in ("ad_closed", "ad_ended"):
+                            result.ads_closed += 1
+                        self._after_ad_cleanup()
+                        if late_outcome in ("ad_closed", "ad_ended"):
+                            self._reward_done(result, "ad")
+                        continue
+                    if not self._still_offered(candidate, recheck):
+                        continue
+                    # No ad, no dialog, and the button is still there: this tap does
+                    # nothing. Skip this button and try the next one instead of
+                    # retrying it (a rotating banner ad kept "changed" true) or
+                    # giving up the whole tab.
+                    attempts[key] = self.max_repeat_per_target
+                    self.logger.console(f"[{self.name}] 點擊後沒有反應，改找下一個按鈕：{candidate.text!r}")
+                    self.logger.event("tap_no_effect", app=self.key, tab=tab, text=candidate.text, outcome=outcome)
+                    continue
+                if outcome == "no_change":
+                    self.logger.console(f"[{self.name}] 畫面沒有變化，停止此頁籤")
+                    self.logger.event("no_change", app=self.key, tab=tab, text=candidate.text)
+                    break
+
+    def after_reward(self, before: Snapshot, label: str, expect_ad: bool = False) -> str:
+        time.sleep(self.settle_wait)
+        snapshot = self.capture(label)
+        self._last_after = snapshot
+        foreground = snapshot.foreground
+        self.logger.event(
+            "after_tap",
+            app=self.key,
+            foreground=foreground.component,
+            chrome=self._has_app_chrome(snapshot),
+            expect_ad=expect_ad,
+        )
+        if foreground.package and foreground.package != self.package:
+            kind = classify_destination(foreground.package, self.package)
+            self.logger.event(
+                "foreground_other",
+                app=self.key,
+                package=foreground.package,
+                activity=foreground.activity,
+                kind=kind,
+            )
+            if should_block_redirect(foreground.package, self.package):
+                self.logger.console(f"[{self.name}] 攔截跳轉（{kind}）：{foreground.package}")
+                self.logger.event("blocked_redirect", app=self.key, package=foreground.package, kind=kind)
+                self.adb.keyevent("BACK")
+                time.sleep(1.5)
+                self.recover_to_app()
+                return "blocked_redirect"
+            if kind == "SYSTEM":
+                self.logger.event("system_surface", app=self.key, package=foreground.package)
+                return "system_surface"
+
+        ad_seen, ad_reason = self._ad_evidence(snapshot)
+        if ad_seen:
+            self.logger.console(f"[{self.name}] 偵測到廣告（{ad_reason}），等待觀看完畢")
+            self.logger.event(
+                "ad_detected",
+                app=self.key,
+                foreground=foreground.component,
+                reason=ad_reason,
+            )
+            return self.handle_ad()
+        info_close = self._find_info_dialog_close(snapshot)
+        if info_close is not None:
+            # The app answered the tap with its help dialog instead of an ad: no ad
+            # is available right now (BITWALK "什麼時候可以收到BTC？",
+            # run_20261109_153230 stopped behind it). Close it; not a reward.
+            self.logger.console(f"[{self.name}] 目前沒有廣告可看（App 顯示說明視窗），關閉說明視窗")
+            self.logger.event("info_dialog", app=self.key, center=info_close.center)
+            self.adb.tap(*info_close.center)
+            time.sleep(1.2)
+            return "info_dialog"
+        if expect_ad and not self._has_app_chrome(snapshot) and (
+            not foreground.package or foreground.package == self.package
+        ):
+            # A watch-ad button was tapped and the app's tab bar is gone: an ad is
+            # playing even if it shows no readable marker and runs inside the app's
+            # own activity (run_20261109_132246). Checked before the content-page /
+            # store-text rules so a real ad is not answered with BACK (lost reward).
+            self.logger.console(f"[{self.name}] 點擊看廣告後主畫面消失，視為廣告播放中，等待觀看完畢")
+            self.logger.event("ad_assumed", app=self.key, foreground=foreground.component)
+            return self.handle_ad(assume_ad=True)
+        if not self._has_app_chrome(snapshot) and any(
+            normalize_loose(marker) in normalize_loose(snapshot.ocr.text) for marker in self.page_markers if marker
+        ):
+            self.logger.console(f"[{self.name}] 進入內容頁，返回 App")
+            self.logger.event("content_page_back", app=self.key)
+            self.adb.keyevent("BACK")
+            time.sleep(1.2)
+            self.recover_if_needed()
+            return "page_back"
+        if not self._has_app_chrome(snapshot) and is_unsafe_reward_text(snapshot.ocr.text):
+            self.logger.console(f"[{self.name}] 攔截商店／網頁引導，返回 App")
+            self.logger.event("blocked_web_page", app=self.key)
+            self.adb.keyevent("BACK")
+            time.sleep(1.2)
+            self.recover_if_needed()
+            return "blocked_web_page"
+        if self._looks_like_dialog(snapshot):
+            confirm = self._find_dialog_confirm(snapshot)
+            if confirm is not None:
+                self.logger.console(f"[{self.name}] 確認獎勵：{confirm.text!r} @ {confirm.center}")
+                self.logger.event("confirm_reward", app=self.key, text=confirm.text, center=confirm.center)
+                self.adb.tap(*confirm.center)
+                time.sleep(1.0)
+                return "confirmed"
+        before_text = normalize_loose(before.text)
+        after_text = normalize_loose(snapshot.text)
+        if before_text and after_text and before_text == after_text:
+            return "no_change"
+        return "changed"
+
+    # The app's own bottom tab bar must be visible: only the bottom band of the
+    # screenshot counts, and at least this many distinct tab labels must be read.
+    # (Matching anywhere on screen let ad copy such as "內容"/"Home"/"Minecraft"
+    # pass as app chrome, ending ads early.)
+    chrome_band = 0.82
+    chrome_min_terms = 2
+
+    def _has_app_chrome(self, snapshot: Snapshot) -> bool:
+        if not self.chrome_terms:
+            return True
+        _, height = self._dims(snapshot)
+        band_top = int(height * self.chrome_band)
+        band_text = [
+            normalize_loose(line.text) for line in snapshot.ocr.lines if line.bounds.y1 >= band_top
+        ]
+        terms = {normalize_loose(term) for term in self.chrome_terms if term}
+        hits = {term for term in terms if term and any(term in text for text in band_text)}
+        return len(hits) >= min(self.chrome_min_terms, len(terms))
+
+    # Words that alone prove a reward dialog. Weak words ("成功", "已領取") are also
+    # status labels on the app's own pages, so they only count when the app's tab
+    # bar is not visible.
+    # "您獲得了" is BITWALK's own reward dialog ("您獲得了BTC！" with a 關閉 button).
+    dialog_strong_terms: tuple[str, ...] = ("恭喜", "已獲得", "獲得獎勵", "您獲得了")
+    confirm_max_len = 8
+
+    def _dialog_anchor(self, snapshot: Snapshot):
+        """OCR line with a dialog word in the central area, or None."""
+        width, height = self._dims(snapshot)
+        terms = set(self.dialog_terms)
+        if self._has_app_chrome(snapshot):
+            terms = set(self.dialog_strong_terms) & terms or set(self.dialog_strong_terms)
+        wanted = [normalize_loose(term) for term in terms if term]
+        for line in snapshot.ocr.lines:
+            cx, cy = line.center
+            if not (width * 0.1 <= cx <= width * 0.9 and height * 0.15 <= cy <= height * 0.8):
+                continue
+            value = normalize_loose(line.text)
+            if any(term and term in value for term in wanted):
+                return line
+        return None
+
+    def _looks_like_dialog(self, snapshot: Snapshot) -> bool:
+        # OCR text is "恭 喜" (spaced); the old raw substring test never matched it.
+        return self._dialog_anchor(snapshot) is not None or self._has_dialog_context(snapshot)
+
+    def _find_dialog_confirm(self, snapshot: Snapshot) -> Target | None:
+        """Short confirm button below the dialog text, inside the central area."""
+        if self.use_nodes and snapshot.tree is not None and self._has_dialog_context(snapshot):
+            return snapshot.find(self.confirm_terms, avoid=("取消", "Cancel"), prefer_nodes=True)
+        anchor = self._dialog_anchor(snapshot)
+        if anchor is None:
+            return None
+        width, height = self._dims(snapshot)
+        confirm = {normalize_loose(term) for term in self.confirm_terms if term}
+        best: Target | None = None
+        for line in snapshot.ocr.lines:
+            value = normalize_loose(line.text)
+            if not value or len(value) > self.confirm_max_len:
+                continue
+            if "取消" in value or "cancel" in value or is_unsafe_reward_text(line.text):
+                continue
+            if not any(value == term or value.startswith(term) for term in confirm):
+                continue
+            cx, cy = line.center
+            if not (width * 0.1 <= cx <= width * 0.9):
+                continue
+            if not (anchor.bounds.y1 <= cy <= anchor.bounds.y2 + height * 0.45):
+                continue
+            if not self._valid_tap_bounds(line.bounds, max_area_ratio=0.1, size=(width, height)):
+                continue
+            target = Target(text=line.text, bounds=line.bounds, score=100, source="dialog_confirm")
+            if best is None or cy < best.center[1]:
+                best = target
+        return best
+
+    def _find_close_targets(self, snapshot: Snapshot) -> list[Target]:
+        width, height = self._dims(snapshot)
+        size = (width, height)
+        targets: list[Target] = []
+        for line in snapshot.ocr.lines:
+            score = score_close(
+                line.text,
+                bounds=line.bounds,
+                screen_width=width,
+                screen_height=height,
+            )
+            if close_token(line.text) and is_edge_position(line.bounds, width, height):
+                score = type(score)(True, 100, "AD_CLOSE_TOKEN")
+            if score.matched:
+                targets.append(
+                    Target(
+                        text=line.text,
+                        bounds=line.bounds,
+                        score=score.score,
+                        source=f"close_ocr:{score.method}",
+                    )
+                )
+        if snapshot.tree is not None:
+            for node in snapshot.tree.nodes:
+                if not node.enabled or node.bounds.area == 0:
+                    continue
+                score = score_close(
+                    node.text,
+                    node.content_desc,
+                    node.resource_id,
+                    node.cls,
+                    node.bounds,
+                    width,
+                    height,
+                )
+                if score.matched:
+                    tap_bounds = node.click_target.bounds
+                    if not self._valid_tap_bounds(tap_bounds, max_area_ratio=0.2, size=size):
+                        tap_bounds = node.bounds
+                    if not self._valid_tap_bounds(tap_bounds, max_area_ratio=0.2, size=size):
+                        self.logger.event("skip_invalid_close_bounds", app=self.key, text=node.label)
+                        continue
+                    targets.append(
+                        Target(
+                            text=node.label or "[X]",
+                            bounds=tap_bounds,
+                            score=score.score,
+                            source=f"close_node:{score.method}",
+                            node=node,
+                        )
+                    )
+        for button in self._corner_buttons(snapshot):
+            if button.kind != "close":
+                continue
+            targets.append(
+                Target(
+                    text="[X]",
+                    bounds=button.bounds,
+                    score=100 + round(button.score * 10),
+                    source="corner_close",
+                )
+            )
+        for item in find_x_close(snapshot.image, width, height):
+            targets.append(
+                Target(
+                    text="[X]",
+                    bounds=Bounds(
+                        item.center[0] - 20,
+                        item.center[1] - 20,
+                        item.center[0] + 20,
+                        item.center[1] + 20,
+                    ),
+                    score=round(item.score * 100),
+                    source="image_x",
+                )
+            )
+        # Keep the highest-confidence close control per area.
+        result: list[Target] = []
+        for target in sorted(targets, key=lambda item: item.score, reverse=True):
+            if is_store_cta(target.text):
+                continue
+            if any(
+                abs(target.center[0] - other.center[0]) < 40
+                and abs(target.center[1] - other.center[1]) < 40
+                for other in result
+            ):
+                continue
+            result.append(target)
+        return result
+
+    @staticmethod
+    def _near_store(box: Bounds, store_box: Bounds, pad_x: int = 260, pad_y: int = 120) -> bool:
+        return not (
+            box.x2 < store_box.x1 - pad_x
+            or box.x1 > store_box.x2 + pad_x
+            or box.y2 < store_box.y1 - pad_y
+            or box.y1 > store_box.y2 + pad_y
+        )
+
+    def _find_next_targets(self, snapshot: Snapshot) -> list[Target]:
+        width, height = self._dims(snapshot)
+        size = (width, height)
+        targets: list[Target] = []
+        for line in snapshot.ocr.lines:
+            if is_next_ad_label(line.text):
+                targets.append(
+                    Target(text=line.text, bounds=line.bounds, score=100, source="next_ocr")
+                )
+        if snapshot.tree is not None:
+            for node in snapshot.tree.nodes:
+                if not node.enabled or node.bounds.area == 0:
+                    continue
+                if is_next_ad_label(node.text, node.content_desc, node.resource_id):
+                    tap_bounds = node.click_target.bounds
+                    if not self._valid_tap_bounds(tap_bounds, max_area_ratio=0.2, size=size):
+                        tap_bounds = node.bounds
+                    if not self._valid_tap_bounds(tap_bounds, max_area_ratio=0.2, size=size):
+                        self.logger.event("skip_invalid_next_bounds", app=self.key, text=node.label)
+                        continue
+                    targets.append(
+                        Target(
+                            text=node.label or "NEXT AD",
+                            bounds=tap_bounds,
+                            score=100,
+                            source="next_node",
+                            node=node,
+                        )
+                    )
+        store_boxes = [line.bounds for line in snapshot.ocr.lines if is_store_cta(line.text)]
+        # With the app's own tab bar visible this is not an ad: the synthetic >>
+        # matched a chevron inside HAHAGO's promo banner (run_20261107_222411).
+        arrows = [] if self._has_app_chrome(snapshot) else find_next_arrows(snapshot.image, width, height)
+        for item in arrows:
+            box = Bounds(
+                item.center[0] - 20,
+                item.center[1] - 20,
+                item.center[0] + 20,
+                item.center[1] + 20,
+            )
+            if any(self._near_store(box, store_box) for store_box in store_boxes):
+                self.logger.event("skip_store_next", app=self.key, center=item.center)
+                continue
+            targets.append(
+                Target(
+                    text="[>>]",
+                    bounds=box,
+                    score=round(item.score * 100),
+                    source="image_next",
+                )
+            )
+        result: list[Target] = []
+        for target in targets:
+            if any(
+                abs(target.center[0] - other.center[0]) < 40
+                and abs(target.center[1] - other.center[1]) < 40
+                for other in result
+            ):
+                continue
+            result.append(target)
+        return result
+
+    def _has_ad_countdown(self, snapshot: Snapshot) -> bool:
+        width, height = self._dims(snapshot)
+        for line in snapshot.ocr.lines:
+            value = normalize_loose(line.text)
+            if not re.fullmatch(r"\d{1,2}(?:s|sec|秒)?", value):
+                continue
+            if line.bounds.x1 >= width * 0.6 and line.bounds.y1 <= height * 0.35:
+                return True
+        return False
+
+    def _corner_buttons(self, snapshot: Snapshot):
+        """Round >> / X ad buttons in the top corners (cached per screenshot)."""
+        cache = getattr(self, "_corner_cache", None)
+        if cache is not None and cache[0] == snapshot.image and cache[1] is snapshot:
+            return cache[2]
+        buttons = find_corner_buttons(snapshot.image)
+        self._corner_cache = (snapshot.image, snapshot, buttons)
+        return buttons
+
+    @staticmethod
+    def _ad_sequence(snapshot: Snapshot) -> tuple[int | None, int | None]:
+        """Parse '第 N 則廣告，共 M 則' -> (N, M); either part may be unreadable."""
+        for line in snapshot.ocr.lines:
+            value = normalize_loose(line.text)
+            match = re.search(r"(?:第(\d+))?則廣告共(\d+)則", value)
+            if match:
+                current = int(match.group(1)) if match.group(1) else None
+                return current, int(match.group(2))
+        return None, None
+
+    def _has_close_glyph(self, snapshot: Snapshot) -> bool:
+        for line in snapshot.ocr.lines:
+            if normalize_loose(line.text) in {"x", "×", "✕", "✖", "✗", "╳"}:
+                return True
+        return False
+
+    def _ad_evidence(self, snapshot: Snapshot) -> tuple[bool, str]:
+        """Return (is_ad, reason). Evidence must be positive; close words alone are not enough."""
+        activity = snapshot.foreground.activity.casefold()
+        package = snapshot.foreground.package.casefold()
+        if any(
+            marker in activity
+            for marker in (
+                "adactivity",
+                "interstitial",
+                "rewarded",
+                "ads.",
+                "applovin",
+                "adview",
+                "openadsdk",
+                "ttreward",
+                "pangle",
+                "bytedance",
+                "unityads",
+                "vungle",
+                "ironsource",
+                "admob",
+                "chartboost",
+                "mintegral",
+                "inmobi",
+                "adcolony",
+                # Seen live in run_20261109_135428 but missing above:
+                "mbridge",  # Mintegral: com.mbridge.msdk...MBRewardVideoActivity
+                "moloco",  # com.moloco.sdk...FullscreenWebviewActivity
+                "rewardvideo",
+            )
+        ):
+            return True, "ad_activity"
+        if (
+            package
+            and package != self.package.casefold()
+            and classify_destination(snapshot.foreground.package, self.package) != "SYSTEM"
+        ):
+            return True, "external_package"
+
+        text = snapshot.ocr.text.casefold()
+        # Compare without spaces: Windows OCR returns "廣 告 剩 餘", so the raw
+        # substring test never matched the Chinese markers.
+        loose = normalize_loose(snapshot.ocr.text)
+        if any(normalize_loose(marker) in loose for marker in self.ad_hard_markers if marker):
+            return True, "hard_ad_marker"
+        if self._has_app_chrome(snapshot):
+            return False, "app_chrome"
+
+        countdown = self._has_ad_countdown(snapshot)
+        close_glyph = self._has_close_glyph(snapshot)
+        has_ad_word = re.search(r"\bAD\b", text, re.IGNORECASE) is not None
+        if (has_ad_word or any(normalize_loose(marker) in loose for marker in self.ad_markers if marker)) and (
+            countdown or close_glyph
+        ):
+            return True, "ad_marker_with_geometry"
+        if countdown and close_glyph:
+            return True, "ad_timer_with_close"
+        return False, "insufficient_evidence"
+
+    def _looks_like_ad(self, snapshot: Snapshot) -> bool:
+        return self._ad_evidence(snapshot)[0]
+
+    # Wait this much longer than ad_min_watch before using the top-right round >>
+    # (a skip arrow) on a non-final ad; an X usually appears first and is preferred.
+    corner_skip_grace = 15.0
+    max_corner_skips = 3
+    system_surface_limit = 2
+    # When no close control appears before the deadline, press BACK and keep
+    # watching instead of giving up: SDKs such as Vungle answer BACK by moving to
+    # an end card whose X shows up later (run_20261109_100600 left that card on
+    # screen). System BACK never triggers an ad click-through.
+    max_back_presses = 2
+    end_card_timeout = 40.0
+
+    def handle_ad(self, assume_ad: bool = False) -> str:
+        start = time.monotonic()
+        deadline = start + self.ad_timeout
+        segment_start = start
+        # assume_ad: the caller already knows an ad is playing (a watch-ad button was
+        # tapped and the app's tab bar vanished) even if no marker can be read.
+        ad_seen = assume_ad
+        closed = False
+        index = 0
+        tried_x: set[tuple[int, int]] = set()
+        tried_skip: set[tuple[int, int]] = set()
+        corner_skips = 0
+        next_clicks = 0
+        next_blocked = False
+        system_hits = 0
+        seq_total: int | None = None
+        back_presses = 0
+        paused_mark = self.control.paused_seconds
+        while True:
+            self.control.checkpoint()
+            # Time spent paused (here or inside capture) does not count against the
+            # ad: shift the clocks so resuming does not trigger an instant timeout.
+            paused_delta = self.control.paused_seconds - paused_mark
+            if paused_delta > 0:
+                paused_mark += paused_delta
+                deadline += paused_delta
+                segment_start += paused_delta
+            now = time.monotonic()
+            if now >= deadline:
+                if not ad_seen or back_presses >= self.max_back_presses:
+                    break
+                back_presses += 1
+                self.logger.console(
+                    f"[{self.name}] 廣告 {round(now - start)} 秒仍無關閉鈕，按返回後繼續等待"
+                    f"（{back_presses}/{self.max_back_presses}）"
+                )
+                self.logger.event("ad_back", app=self.key, count=back_presses, elapsed=round(now - start, 1))
+                self.adb.keyevent("BACK")
+                time.sleep(2.0)
+                now = time.monotonic()
+                deadline = now + self.end_card_timeout
+                # The end card's X may be tapped at once; the min watch is over.
+                segment_start = now - max(self.ad_min_watch, 4.0)
+                tried_x.clear()
+                tried_skip.clear()
+            elapsed = time.monotonic() - segment_start
+            snapshot = self.capture(f"ad_{index:02d}")
+            index += 1
+            foreground = snapshot.foreground
+            if foreground.package and foreground.package != self.package:
+                kind = classify_destination(foreground.package, self.package)
+                if should_block_redirect(foreground.package, self.package):
+                    self.logger.event(
+                        "ad_redirect_blocked",
+                        app=self.key,
+                        package=foreground.package,
+                        activity=foreground.activity,
+                        kind=kind,
+                    )
+                    self.adb.keyevent("BACK")
+                    time.sleep(1.5)
+                    self.recover_to_app()
+                    ad_seen = True
+                    continue
+                if kind == "SYSTEM":
+                    # Launcher / system UI is not an ad. Do not poll it until the
+                    # timeout: bring the reward app back, and stop if no ad was seen.
+                    system_hits += 1
+                    self.logger.event(
+                        "ad_system_surface", app=self.key, package=foreground.package, count=system_hits
+                    )
+                    if system_hits >= self.system_surface_limit:
+                        self.recover_to_app()
+                        if not ad_seen:
+                            return "no_ad"
+                        system_hits = 0
+                    else:
+                        time.sleep(self.poll_interval)
+                    continue
+                ad_seen = True
+            system_hits = 0
+            if self._looks_like_ad(snapshot):
+                ad_seen = True
+
+            if (
+                ad_seen
+                and elapsed >= 4
+                and foreground.package == self.package
+                and self._has_app_chrome(snapshot)
+                and not self._looks_like_ad(snapshot)
+            ):
+                self.logger.event("ad_ended", app=self.key, elapsed=round(elapsed, 1))
+                return "ad_ended"
+
+            current, total = self._ad_sequence(snapshot)
+            if total:
+                seq_total = total
+            if current is None and seq_total:
+                current = next_clicks + 1
+            final_ad = bool(seq_total and current and current >= seq_total)
+
+            if ad_seen and elapsed >= self.ad_min_watch:
+                x_targets = [target for target in self._find_close_targets(snapshot) if target.center not in tried_x]
+                for target in x_targets[:2]:
+                    tried_x.add(target.center)
+                    self.logger.console(f"[{self.name}] 偵測到廣告 [X]，關閉：{target.center}")
+                    self.logger.event(
+                        "close_ad_x",
+                        app=self.key,
+                        center=target.center,
+                        source=target.source,
+                        score=target.score,
+                    )
+                    self.adb.tap(*target.center)
+                    time.sleep(1.5)
+                    check = self.capture(f"ad_x_check_{index:02d}")
+                    if (
+                        check.foreground.package == self.package
+                        and not self._looks_like_ad(check)
+                        and not self._find_close_targets(check)
+                    ):
+                        closed = True
+                        break
+                if closed:
+                    break
+
+            if (
+                ad_seen
+                and not next_blocked
+                and next_clicks < self.max_next_ads
+                and self._next_click_allowed(ad_seen, elapsed)
+            ):
+                next_targets = self._find_next_targets(snapshot)
+                if next_targets:
+                    target = next_targets[0]
+                    if not self._valid_tap_bounds(target.bounds, size=self._dims(snapshot)):
+                        self.logger.event(
+                            "next_invalid_bounds",
+                            app=self.key,
+                            text=target.text,
+                            bounds=[target.bounds.x1, target.bounds.y1, target.bounds.x2, target.bounds.y2],
+                        )
+                        next_blocked = True
+                    else:
+                        self.logger.console(
+                            f"[{self.name}] 點擊 NEXT AD -> {target.text!r} @ {target.center}"
+                        )
+                        self.logger.event(
+                            "next_ad",
+                            app=self.key,
+                            text=target.text,
+                            center=target.center,
+                            count=next_clicks + 1,
+                        )
+                        self.adb.tap(*target.center)
+                        time.sleep(1.5)
+                        check = self.capture(f"ad_next_check_{index:02d}")
+                        if self._looks_like_ad(check):
+                            next_clicks += 1
+                            segment_start = time.monotonic()
+                            tried_skip.clear()
+                            # Each ad in a multi-ad sequence gets its own time budget.
+                            deadline = max(deadline, segment_start + self.ad_timeout)
+                            continue
+                        if check.foreground.package == self.package and self._has_app_chrome(check):
+                            return "ad_ended"
+                        self.logger.event(
+                            "next_unconfirmed",
+                            app=self.key,
+                            foreground=check.foreground.component,
+                        )
+                        next_blocked = True
+
+            skip_wait = self.ad_min_watch + (0 if final_ad else self.corner_skip_grace)
+            if ad_seen and elapsed >= skip_wait and corner_skips < self.max_corner_skips:
+                skips = [
+                    button
+                    for button in self._corner_buttons(snapshot)
+                    if button.kind == "next" and button.center not in tried_skip
+                ]
+                if skips:
+                    button = skips[0]
+                    tried_skip.add(button.center)
+                    corner_skips += 1
+                    self.logger.console(f"[{self.name}] 點擊廣告右上角 >>：{button.center}")
+                    self.logger.event(
+                        "corner_skip",
+                        app=self.key,
+                        center=button.center,
+                        score=round(button.score, 3),
+                        final_ad=final_ad,
+                        sequence=[current, seq_total],
+                    )
+                    self.adb.tap(*button.center)
+                    time.sleep(1.5)
+                    check = self.capture(f"ad_skip_check_{index:02d}")
+                    if check.foreground.package == self.package and not self._looks_like_ad(check):
+                        closed = True
+                        break
+                    continue
+
+            if not ad_seen and elapsed >= 6:
+                break
+            time.sleep(self.poll_interval)
+
+        if closed:
+            time.sleep(1.2)
+            self.recover_if_needed()
+            return "ad_closed"
+
+        if ad_seen:
+            self.logger.console(f"[{self.name}] 廣告未見關閉鈕，返回 App")
+            self.logger.event("ad_timeout", app=self.key, back_presses=back_presses)
+            self.adb.keyevent("BACK")
+            time.sleep(1.5)
+            self.recover_to_app()
+            return "ad_timeout"
+        return "no_ad"
+
+    def recover_if_needed(self) -> None:
+        foreground = self.adb.foreground()
+        if foreground.package != self.package:
+            self.recover_to_app()
+
+    def scan(self) -> CollectResult:
+        result = CollectResult(app=self.key, package=self.package)
+        if not self.launch():
+            result.errors.append("app did not reach the foreground")
+            return result
+        result.launched = True
+        snapshot = self.capture("scan")
+        candidates = snapshot.candidates(
+            self.reward_terms,
+            avoid=self.avoid_terms,
+            prefer_nodes=self.use_nodes,
+            exact_terms=self.exact_terms,
+        )
+        seen: set[str] = set()
+        for candidate in candidates:
+            label = candidate.text.strip()
+            if not label or label in seen:
+                continue
+            seen.add(label)
+            result.candidates.append(label)
+            self.logger.console(
+                f"[{self.name}] 候選：{label!r} @ {candidate.center} ({candidate.source}, score={candidate.score})"
+            )
+        result.skipped_reason = "no candidates" if not result.candidates else ""
+        self.logger.event(
+            "scan",
+            app=self.key,
+            package=self.package,
+            foreground=snapshot.foreground.component,
+            candidates=result.candidates,
+            ocr_text=snapshot.ocr.text[-2000:],
+        )
+        return result
+
+    def probe(self) -> Snapshot:
+        if not self.launch():
+            raise AdbError(f"{self.name} did not reach the foreground")
+        return self.capture("probe")
+
+
+

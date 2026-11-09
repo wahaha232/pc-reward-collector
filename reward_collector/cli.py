@@ -1,0 +1,646 @@
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+from . import __version__
+from .adb import Adb, AdbError, connection_kind, find_adb
+from .apps import APP_ALIASES, all_apps, resolve_apps
+from .apps.base import BaseApp
+from .control import Control, RunStopped
+from .notify import notify
+from .ocr import OcrError, run_windows_ocr, windows_ocr_available
+from .paths import app_root, runtime_root
+from .reconnect import make_reconnect_handler
+from .redirect import register_device_system_packages
+from .runlog import RunLog
+
+
+def stamp() -> str:
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def make_run_log(args: argparse.Namespace, prefix: str) -> RunLog:
+    if args.out:
+        root = Path(args.out).expanduser().resolve()
+    else:
+        root = runtime_root() / f"{prefix}_{stamp()}"
+    return RunLog(root, quiet=getattr(args, "quiet", False))
+
+
+def connect(args: argparse.Namespace, logger: RunLog | None = None) -> tuple[Adb, object]:
+    path = find_adb()
+    adb = Adb(path=path, serial=args.serial)
+    device = adb.pick_device(args.serial, connection=args.connection)
+    system_packages = adb.system_packages()
+    register_device_system_packages(system_packages)
+    if logger:
+        logger.event(
+            "device",
+            serial=device.serial,
+            model=device.model,
+            product=device.product,
+            system_packages=sorted(system_packages),
+        )
+    return adb, device
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    adb = Adb(serial=args.serial)
+    print(adb.version().splitlines()[0])
+    devices = adb.devices()
+    if not devices:
+        print("no devices")
+        targets = adb.mdns_services()
+        if targets:
+            print("mDNS candidates:")
+            for target in targets:
+                print(f"  {target}")
+        return 1
+    for device in devices:
+        print(
+            f"{device.serial}\t{device.state}\t{connection_kind(device.serial)}\t"
+            f"{device.model}\t{device.product}"
+        )
+    return 0
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    adb = Adb(serial=args.serial)
+    if args.target:
+        print(adb.connect(args.target))
+    else:
+        targets = adb.mdns_services()
+        if not targets:
+            print("no mDNS wireless-debugging service found")
+            return 1
+        for target in targets:
+            print(f"{target}: {adb.connect(target)}")
+    time.sleep(1)
+    return cmd_devices(args)
+
+
+def cmd_wireless(args: argparse.Namespace) -> int:
+    adb = Adb(serial=args.serial)
+
+    def is_wireless(serial: str) -> bool:
+        return ":" in serial or "_adb-tls" in serial
+
+    devices = adb.devices()
+    usb_devices = [device for device in devices if device.online and not is_wireless(device.serial)]
+    if not usb_devices:
+        online = [device for device in devices if device.online]
+        if online:
+            print("device is already online without USB:")
+            for device in online:
+                print(f"  {device.serial}")
+            return 0
+        print("connect the phone by USB once, then retry")
+        return 1
+    if len(usb_devices) > 1:
+        requested = getattr(args, "serial", None)
+        if requested:
+            matching = [device for device in usb_devices if device.serial == requested]
+            if len(matching) == 1:
+                target_device = matching[0]
+            else:
+                print(f"serial {requested!r} does not match exactly one USB device")
+                return 2
+        else:
+            print("multiple USB devices found; pass --serial explicitly:")
+            for device in usb_devices:
+                print(f"  {device.serial}")
+            return 2
+    else:
+        target_device = usb_devices[0]
+        if getattr(args, "serial", None) and args.serial != target_device.serial:
+            print(f"error: requested serial {args.serial} is not the selected USB device")
+            return 2
+    adb.serial = target_device.serial
+    print(f"USB device: {target_device.serial}")
+    try:
+        print(adb.tcpip(args.port).strip())
+        time.sleep(1)
+        ip = adb.wlan_ip()
+        if not ip:
+            print("cannot read the phone's Wi-Fi IP")
+            return 1
+        print(adb.connect(f"{ip}:{args.port}"))
+        time.sleep(1)
+    except AdbError as exc:
+        print(f"error: {exc}")
+        return 1
+    return cmd_devices(args)
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    logger = make_run_log(args, "doctor")
+    print(f"reward-collector {__version__}")
+    try:
+        adb_path = find_adb()
+    except AdbError as exc:
+        print(f"[FAIL] adb: {exc}")
+        return 1
+    print(f"[OK] adb: {adb_path}")
+    adb = Adb(path=adb_path, serial=args.serial)
+    try:
+        print(f"[OK] adb version: {adb.version().splitlines()[0]}")
+        device = adb.pick_device(args.serial, connection=args.connection)
+    except AdbError as exc:
+        print(f"[FAIL] device: {exc}")
+        return 1
+    print(f"[OK] device: {device.serial} ({connection_kind(device.serial)}, {device.model or device.product})")
+    try:
+        width, height = adb.screen_size()
+        print(f"[OK] screen: {width}x{height}")
+        foreground = adb.foreground()
+        print(f"[OK] foreground: {foreground.component or 'unknown'}")
+        if not adb.is_screen_on():
+            print("[WARN] screen: 螢幕是關閉的，執行時會先喚醒")
+        if adb.is_keyguard_locked():
+            print("[WARN] lock: 手機在鎖定畫面，請先解鎖（有 PIN／圖形鎖時腳本無法代為解鎖）")
+        else:
+            print("[OK] lock: 未鎖定")
+    except AdbError as exc:
+        print(f"[WARN] device info: {exc}")
+        width = height = 0
+
+    if windows_ocr_available():
+        try:
+            image = adb.screenshot(logger.root / "doctor.png")
+            result = run_windows_ocr(image)
+            preview = " | ".join(line.text for line in result.lines[:4])
+            print(f"[OK] OCR: {result.engine} ({len(result.lines)} lines) {preview}")
+        except (OcrError, AdbError) as exc:
+            print(f"[FAIL] OCR: {exc}")
+    else:
+        print("[FAIL] OCR: Windows OCR bridge unavailable")
+    try:
+        import cv2
+
+        print(f"[OK] X close detection: OpenCV {cv2.__version__}")
+    except ImportError:
+        print("[WARN] X close detection: OpenCV not installed (OCR close labels still work)")
+
+    print("apps:")
+    ok = True
+    for app_cls in all_apps():
+        try:
+            installed = adb.package_installed(app_cls.package)
+        except AdbError:
+            installed = False
+        mark = "OK" if installed else "MISSING"
+        if not installed:
+            ok = False
+        print(f"  [{mark}] {app_cls.name}: {app_cls.package}")
+    logger.event("doctor", serial=device.serial, apps_ok=ok)
+    return 0 if ok else 2
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    logger = make_run_log(args, "scan")
+    adb, device = connect(args, logger)
+    app_classes = resolve_apps(args.apps)
+    results = []
+    print(f"scan on {device.serial}; output: {logger.root}")
+    for app_cls in app_classes:
+        app = app_cls(adb, logger)
+        try:
+            result = app.scan()
+        except (AdbError, OcrError) as exc:
+            result = app_result_error(app, exc)
+            print(f"[{app.name}] 失敗：{exc}")
+        results.append(result.as_dict())
+    logger.summary({"mode": "scan", "device": device.serial, "apps": results})
+    print("scan complete (沒有點擊任何獎勵按鈕)")
+    failed = [item for item in results if item.get("errors")]
+    if failed:
+        print(f"scan failed for {len(failed)} app(s)")
+        return 2
+    return 0
+
+
+def cmd_run(
+    args: argparse.Namespace,
+    control: Control | None = None,
+    on_started: "Callable[[Path, object], None] | None" = None,
+) -> int:
+    """Run a collection.
+
+    control: supplied by the window interface (its buttons drive it); otherwise
+    one is created here with keyboard / floating window / control files.
+    on_started(run_dir, device): called once the phone is connected.
+    """
+    logger = make_run_log(args, "run")
+    adb, device = connect(args, logger)
+    app_classes = resolve_apps(args.apps)
+    results = []
+    mode = "DRY-RUN" if args.dry_run else "執行"
+    print(f"{mode} on {device.serial}; output: {logger.root}")
+    if on_started is not None:
+        on_started(Path(logger.root), device)
+    if not args.dry_run:
+        print("注意：這會實際點擊獎勵/觀看廣告，可能消耗每日次數。")
+    no_controls = bool(getattr(args, "no_controls", False))
+    show_window = not bool(getattr(args, "no_window", False))
+    control_dir = app_root() / "control"
+    external_control = control is not None
+    if external_control:
+        control.logger = logger
+    else:
+        control = Control(
+            enabled=not no_controls,
+            logger=logger,
+            window=show_window,
+            control_dir=control_dir,
+        )
+    if external_control:
+        print("[控制] 使用視窗的 暫停／繼續／停止 按鈕", flush=True)
+    elif not no_controls:
+        print("[控制] P=暫停  R=繼續  S=停止（Ctrl+C 也可停止）", flush=True)
+        if show_window:
+            print("[控制] 也可以用畫面右上角「獎勵收取控制」視窗的 暫停／繼續／停止 按鈕", flush=True)
+        print(f"[控制] 或在 {control_dir} 建立 PAUSE 檔暫停（刪除即繼續）、建立 STOP 檔停止", flush=True)
+    stopped = False
+    interrupted = False
+    stop_after = getattr(args, "stop_after", None) or None
+    total_rewards = 0
+    if stop_after:
+        print(f"[目標] 收滿 {stop_after} 個獎勵後停止", flush=True)
+    if not no_controls and hasattr(adb, "reconnect_handler"):
+        # A lost connection waits for the phone instead of ending the run.
+        adb.reconnect_handler = make_reconnect_handler(control, logger, getattr(device, "model", ""))
+    try:
+        for app_cls in app_classes:
+            app_name = getattr(app_cls, "name", app_cls.__name__)
+            remaining = (stop_after - total_rewards) if stop_after else None
+            app = None
+            try:
+                control.checkpoint()
+                app = app_cls(adb, logger, control)
+                result = app.collect(
+                    dry_run=args.dry_run, max_rewards=args.max_rewards, stop_after=remaining
+                )
+            except RunStopped:
+                print(f"[{app_name}] 已停止", flush=True)
+                stopped = True
+                partial = partial_result(app)
+                if partial is not None:
+                    results.append(partial.as_dict())
+                    total_rewards += partial.rewards
+                break
+            except (AdbError, OcrError, ValueError) as exc:
+                result = partial_result(app, exc) or app_result_error(app_cls, exc)
+                print(f"[{app_name}] 失敗：{exc}")
+            except KeyboardInterrupt:
+                interrupted = True
+                partial = partial_result(app, "interrupted")
+                if partial is not None:
+                    results.append(partial.as_dict())
+                raise
+            except Exception as exc:  # noqa: BLE001 - one app's bug must not end the whole run
+                logger.event(
+                    "app_crash",
+                    app=getattr(app_cls, "key", ""),
+                    error=repr(exc),
+                    traceback=traceback.format_exc(),
+                )
+                result = partial_result(app, exc) or app_result_error(app_cls, exc)
+                print(f"[{app_name}] 發生未預期錯誤：{exc!r}（詳細內容已寫入 events.jsonl）")
+            results.append(result.as_dict())
+            print(
+                f"[{app_name}] tapped={len(result.tapped)} ads_closed={result.ads_closed} "
+                f"rewards={result.rewards} candidates={len(result.candidates)} errors={len(result.errors)}"
+            )
+            total_rewards += result.rewards
+            if stop_after and total_rewards >= stop_after:
+                print(f"[目標] 已收滿 {total_rewards} 個獎勵，停止本次執行", flush=True)
+                logger.event("stop_after_reached", rewards=total_rewards, target=stop_after)
+                break
+    finally:
+        control.close()
+        # Written even on Ctrl+C or an unexpected error, so the run is never lost.
+        logger.summary(
+            {
+                "mode": "dry-run" if args.dry_run else "run",
+                "device": device.serial,
+                "apps": results,
+                "stopped": stopped,
+                "interrupted": interrupted,
+                "stop_after": stop_after,
+                "total_rewards": total_rewards,
+            }
+        )
+    if not stopped:
+        notify_no_rewards(results, bool(args.dry_run), bool(getattr(args, "no_notify", False)))
+    failed = [item for item in results if item.get("errors")]
+    if stopped:
+        return 130
+    return 2 if failed else 0
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    logger = make_run_log(args, f"probe_{args.app}")
+    adb, device = connect(args, logger)
+    app_classes = resolve_apps([args.app])
+    if not app_classes:
+        print("unknown app")
+        return 1
+    app = app_classes[0](adb, logger)
+    try:
+        snapshot = app.probe()
+    except (AdbError, OcrError) as exc:
+        print(f"probe failed: {exc}")
+        return 1
+    print(f"output: {logger.root}")
+    print(f"foreground: {snapshot.foreground.component}")
+    print(f"png: {snapshot.image}")
+    print(f"ocr lines: {len(snapshot.ocr.lines)}")
+    for line in snapshot.ocr.lines[:30]:
+        print(f"  {line.text!r} @ {line.center}")
+    if snapshot.tree is not None:
+        print(f"ui nodes: {len(snapshot.tree.nodes)}")
+    candidates = snapshot.candidates(
+        app.reward_terms,
+        avoid=app.avoid_terms,
+        prefer_nodes=app.use_nodes,
+        exact_terms=app.exact_terms,
+    )
+    print("candidates:")
+    for candidate in candidates[:20]:
+        print(f"  {candidate.text!r} @ {candidate.center} ({candidate.source}, score={candidate.score})")
+    return 0
+
+
+def app_result_error(app: "BaseApp | type[BaseApp]", exc: Exception):
+    from .apps.base import CollectResult
+
+    result = CollectResult(app=app.key, package=app.package)
+    result.errors.append(str(exc) or repr(exc))
+    return result
+
+
+def partial_result(app, error: "Exception | str | None" = None):
+    """What the app collected before it was interrupted (None if nothing started).
+
+    The old code replaced it with an empty error result, so a run that had
+    collected 24 rewards reported 0 (run_20261109_141534).
+    """
+    result = getattr(app, "last_result", None) if app is not None else None
+    if result is None:
+        return None
+    if error is not None:
+        message = error if isinstance(error, str) else (str(error) or repr(error))
+        result.errors.append(message)
+    return result
+
+
+def parse_app_choice(raw: str) -> list[str]:
+    apps = list(all_apps())
+    value = raw.strip().casefold()
+    if value in ("q", "quit", "0"):
+        return []
+    if not value or value in ("a", "all", "5"):
+        return [app.key for app in apps]
+    selected: list[str] = []
+    for token in re.split(r"[\s,;]+", value):
+        if not token:
+            continue
+        if token in ("a", "all", "5"):
+            return [app.key for app in apps]
+        if token.isdigit():
+            index = int(token)
+            if 1 <= index <= len(apps):
+                key = apps[index - 1].key
+                if key not in selected:
+                    selected.append(key)
+                continue
+            raise ValueError(f"無效的 App 編號：{token}")
+        key = APP_ALIASES.get(token)
+        if not key or key == "all":
+            raise ValueError(f"無效的 App 選項：{token}")
+        if key not in selected:
+            selected.append(key)
+    return selected
+
+
+def interactive_menu() -> int:
+    apps = list(all_apps())
+    print("\n獎勵守衛 - PC 自動收取")
+    print("=" * 42)
+    for index, app in enumerate(apps, 1):
+        print(f"  {index}. {app.name:<10} {app.package}")
+    print("  5. 全部（4 個 App）")
+    print("  q. 離開")
+    try:
+        raw = input("\n選擇要收取的 App（例如 1、1,3、5）[5]: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\n非互動環境，請改用 run --apps all")
+        return 1
+    try:
+        selected = parse_app_choice(raw)
+    except ValueError as exc:
+        print(f"錯誤：{exc}")
+        return 2
+    if not selected:
+        return 0
+    names = ", ".join(app.name for app in apps if app.key in selected)
+    print(f"已選擇：{names}")
+    stop_after = None
+    while True:
+        try:
+            raw_count = input("收取數量（直接按 Enter = 收到 App 沒得收為止；或輸入數字，例如 10）: ")
+        except (EOFError, KeyboardInterrupt):
+            raw_count = ""
+        try:
+            stop_after = parse_reward_count(raw_count)
+            break
+        except ValueError as exc:
+            print(f"錯誤：{exc}")
+    print("收取數量：" + (f"收滿 {stop_after} 個就停" if stop_after else "收到 App 沒得收為止（或手動停止）"))
+    print("開始全自動收取獎勵...")
+    args = argparse.Namespace(
+        apps=",".join(selected),
+        serial=None,
+        connection="auto",
+        out=None,
+        quiet=False,
+        max_rewards=None,
+        dry_run=False,
+        no_notify=False,
+        no_controls=False,
+        no_window=False,
+        stop_after=stop_after,
+    )
+    return cmd_run(args)
+
+
+MAX_REWARD_COUNT = 999
+
+
+def _run_gui() -> int:
+    from .gui import main_gui  # imported lazily: gui imports cli
+
+    return main_gui()
+
+
+def parse_reward_count(raw: str) -> int | None:
+    """'' / '0' / '全部' -> None (no limit); '10' -> 10. Raises ValueError otherwise."""
+    value = (raw or "").strip().casefold()
+    if value in ("", "0", "all", "全部", "不限"):
+        return None
+    if not value.isdigit():
+        raise ValueError("請輸入數字，或直接按 Enter 表示收到 App 沒得收為止")
+    count = int(value)
+    if count > MAX_REWARD_COUNT:
+        raise ValueError(f"數量最多 {MAX_REWARD_COUNT}")
+    return count
+
+
+def notify_no_rewards(results: list[dict], dry_run: bool, no_notify: bool) -> None:
+    if dry_run or no_notify or not results:
+        return
+    empty = [item for item in results if not item.get("tapped") and not item.get("errors")]
+    if not empty:
+        return
+    if len(empty) == len(results):
+        notify("獎勵守衛", "目前選取的 App 都沒有可收取獎勵。")
+        return
+    names = ", ".join(item.get("app", "?") for item in empty)
+    notify("獎勵守衛", f"{names} 目前沒有可收取獎勵。")
+
+
+def _configure_streams() -> None:
+    # pyinstaller's console may inherit cp950; OCR previews can contain characters
+    # outside that code page, which would otherwise crash a print() or look garbled.
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+            ctypes.windll.kernel32.SetConsoleCP(65001)
+        except (AttributeError, OSError):
+            pass
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="reward-collector",
+        description="在電腦上透過無線 ADB 執行 4 個獎勵 App 的收取流程。",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_common(target: argparse.ArgumentParser) -> None:
+        target.add_argument("--serial", help="ADB serial；只有一台裝置時可省略")
+        target.add_argument(
+            "--connection",
+            choices=("auto", "usb", "wireless"),
+            default="auto",
+            help="連線方式：auto（預設，USB 優先）、usb 或 wireless",
+        )
+        target.add_argument("--out", help="輸出資料夾（預設 pc-collector/runtime/...）")
+        target.add_argument("--quiet", action="store_true", help="只寫入日誌，不顯示進度")
+
+    devices = sub.add_parser("devices", help="列出 ADB 裝置與 mDNS 無線偵錯服務")
+    add_common(devices)
+    devices.set_defaults(func=cmd_devices)
+
+    connect_parser = sub.add_parser("connect", help="連線 mDNS 無線偵錯服務")
+    add_common(connect_parser)
+    connect_parser.add_argument("--target", help="host:port 或 mDNS 服務名稱")
+    connect_parser.set_defaults(func=cmd_connect)
+
+    wireless = sub.add_parser("wireless", help="用 USB 連線一次，開啟 tcpip 5555 並轉為無線")
+    add_common(wireless)
+    wireless.add_argument("--port", type=int, default=5555)
+    wireless.set_defaults(func=cmd_wireless)
+
+    doctor = sub.add_parser("doctor", help="檢查 ADB、裝置、OCR 與 4 個 App")
+    add_common(doctor)
+    doctor.set_defaults(func=cmd_doctor)
+
+    scan = sub.add_parser("scan", help="只掃描目前畫面，不點擊獎勵")
+    add_common(scan)
+    scan.add_argument("--apps", default="all", help="例如 hahago,bitwalk 或 all")
+    scan.set_defaults(func=cmd_scan)
+
+    run = sub.add_parser("run", help="實際執行收取（會點擊獎勵/觀看廣告）")
+    add_common(run)
+    run.add_argument("--apps", default="all", help="例如 hahago,bitwalk 或 all")
+    run.add_argument("--max-rewards", type=int, default=None, help="每個 App 最多點擊幾個獎勵")
+    run.add_argument(
+        "--stop-after",
+        type=int,
+        default=None,
+        help="總共收滿 N 個獎勵（看完一則廣告或確認一次獎勵算 1 個）就停止整次執行",
+    )
+    run.add_argument("--dry-run", action="store_true", help="只顯示第一個可點擊目標，不真的點擊")
+    run.add_argument("--no-notify", action="store_true", help="沒有獎勵時不要跳出 Windows 通知")
+    run.add_argument(
+        "--no-controls",
+        action="store_true",
+        help="完全不提供暫停／繼續／停止（鍵盤、控制視窗、PAUSE/STOP 檔都關閉）",
+    )
+    run.add_argument("--no-window", action="store_true", help="不顯示「獎勵收取控制」視窗（鍵盤與控制檔仍可用）")
+    run.set_defaults(func=cmd_run)
+
+    menu = sub.add_parser("menu", help="互動選單：選擇要收取的 App")
+    menu.set_defaults(func=lambda args: interactive_menu())
+
+    gui = sub.add_parser("gui", help="視窗介面（開始／暫停／繼續／結束、收取數量、即時畫面）")
+    gui.set_defaults(func=lambda args: _run_gui())
+
+    probe = sub.add_parser("probe", help="輸出指定 App 的截圖、OCR 與 UI 節點，供調整流程")
+    add_common(probe)
+    probe.add_argument("app", help="hahago / bitwalk / ahealth / walkearn")
+    probe.set_defaults(func=cmd_probe)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    _configure_streams()
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        try:
+            return interactive_menu()
+        except KeyboardInterrupt:
+            print("\ninterrupted")
+            return 130
+        except (AdbError, OcrError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print(
+                "請確認手機已接上 USB（允許 USB 偵錯）或已開啟並配對無線偵錯，然後重試。",
+                file=sys.stderr,
+            )
+            return 1
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not hasattr(args, "apps"):
+        args.apps = "all"
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        print("\ninterrupted")
+        return 130
+    except (AdbError, OcrError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,363 @@
+# PC Reward Collector
+
+在 **Windows 電腦**上執行的獎勵收取腳本，可透過 **USB 傳輸線**或**無線偵錯**
+操作手機。它不是 Android APK，也不會安裝任何東西到手機；流程是
+「截圖 → OCR/UI 節點辨識 → ADB 點擊 → 關閉廣告」。
+
+目前支援 4 個 App：
+
+| App | Package | 目前定位方式 |
+| --- | --- | --- |
+| HAHAGO | `com.gimmatek.hahago.aha` | Windows OCR（可切換 UI 節點） |
+| BITWALK | `jp.paddleinc.walk` | Windows OCR |
+| AHEALTH | `com.tracerofficial` | Windows OCR |
+| WALK EARN | `com.walkearn.stepscash` | Windows OCR |
+
+> AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
+> `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
+
+## 需求
+
+- Windows 10/11。
+- Android SDK platform-tools（`adb`）；免安裝版已內附，不需要另外安裝。
+- 手機已開啟 USB 偵錯或無線偵錯，且電腦已授權。
+- Windows OCR 語言：**中文（繁體，台灣）`zh-Hant-TW`**。
+  `doctor` 會實際跑一次 OCR 並顯示語言；沒有安裝時請到
+  「設定 → 時間與語言 → 語言與地區」加入繁體中文（台灣）的 OCR 語言功能。
+
+只有直接執行原始碼時需要 Python 3.10+、Pillow 與 OpenCV：
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+若使用下方「免安裝版」，目標電腦不需要安裝 Python。
+
+`adb` 會依序找 `ADB` 環境變數、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、
+`D:\AndroidSDK\platform-tools\adb.exe`、`PATH`。也可以自行設定：
+
+```powershell
+$env:ADB = "D:\AndroidSDK\platform-tools\adb.exe"
+```
+
+## 連線方式
+
+腳本同時支援 USB 傳輸線與無線偵錯，預設 `--connection auto`：
+
+1. 有 USB 連線時優先使用 USB（最穩定）。
+2. 沒有 USB 時使用已連線的無線偵錯裝置。
+3. 也可以強制指定：
+
+```powershell
+.\run.bat run --apps all --connection usb
+.\run.bat run --apps all --connection wireless
+```
+
+`devices` 會顯示每一台裝置是 `usb` 或 `wireless`。
+
+USB 模式第一次連接時，手機要開啟「USB 偵錯」並在跳出的 RSA 視窗按允許。
+
+## 無線偵錯
+
+### 已經開啟無線偵錯
+
+手機和電腦在同一個 Wi-Fi 時，執行：
+
+```powershell
+.\run.ps1 devices
+.\run.ps1 doctor
+```
+
+`devices` 會列出已連線裝置；若沒有，會嘗試用 `adb mdns services` 找
+`_adb-tls-connect._tcp` 並自動 `adb connect`。
+
+第一次配對（Android 11+）：
+
+1. 手機：開發人員選項 → 無線偵錯 → 使用配對碼配對。
+2. 電腦：`adb pair <手機顯示的IP:PORT>`，輸入配對碼。
+3. `.\run.ps1 doctor`。
+
+### 先用 USB，再轉無線
+
+手機接 USB、允許 USB 偵錯後：
+
+```powershell
+.\run.ps1 wireless
+```
+
+它會執行 `adb tcpip 5555`、讀取 Wi-Fi IP、再 `adb connect <IP>:5555`。
+這個指令只在你明確執行時才動作；腳本本身不會改手機設定。
+
+## 使用
+
+### 視窗版：雙擊 `UI.bat`
+
+開啟「獎勵守衛 - PC 自動收取」視窗（免安裝版也是雙擊裡面的 `UI.bat`）：
+
+- 上方顯示目前連線的手機（USB／無線），可按「重新檢查」、選擇連線方式。
+- **收取設定**：勾選 App；收取數量選「收到 App 沒得收為止（或手動停止）」
+  或「收滿 N 個就停」（N 可自訂，1～999）；右側可切換「深色模式」。
+- **開始／暫停／繼續／結束** 按鈕（結束會再確認一次）。
+- 狀態列：收取中／已暫停、目前動作、已收取幾個、耗時（暫停時間不計）。
+- 「目前畫面」顯示腳本最新的手機截圖；「執行紀錄」與 CMD 視窗內容相同。
+- 「檢查環境」執行 doctor；「開啟紀錄資料夾」開啟本次的 `runtime\run_…`。
+
+`UI.bat` 背後的 **CMD 視窗會保留，並同步顯示原本的執行過程**；CMD 視窗裡的
+`P`／`R`／`S` 按鍵也一樣可以用。正在收取時關閉視窗會先詢問是否結束。
+
+介面使用開源的 Sun Valley 主題（sv-ttk）與 Fluent UI Emoji 禮物圖示，
+授權見 `THIRD_PARTY_NOTICES.md`。直接執行原始碼時需要 `pip install -r requirements.txt`
+（沒有 sv-ttk 時會自動改用 Windows 原生樣式）。
+
+### CMD 版：雙擊 `run.bat`
+
+維持原本的命令視窗流程（免安裝版也是雙擊裡面的 `run.bat`），
+會出現 4 個 App 的選單：
+
+```
+1. HAHAGO
+2. BITWALK
+3. AHEALTH
+4. WALK EARN
+5. 全部
+q. 離開
+```
+
+選擇 `1`、`1,3` 或 `5` 後，會再問「收取數量」：直接按 Enter 表示收到 App
+沒得收為止，或輸入數字（例如 `10`）表示收滿 10 個就停。接著**立即開始全自動收取**
+（實際點擊獎勵、觀看並關閉廣告）。
+
+也可以直接用參數執行（適合排程）：
+
+```bat
+run.bat run --apps all
+run.bat run --apps hahago,ahealth
+run.bat run --apps bitwalk --dry-run
+```
+
+PowerShell 用法相同：
+
+```powershell
+.\run.ps1 doctor
+.\run.ps1 scan --apps all
+```
+
+`scan` 會啟動每個 App、截圖、OCR，列出「可能可以領取」的文字，但**不會點擊**。
+
+確認無誤後再實際執行：
+
+```powershell
+.\run.ps1 run --apps all
+```
+
+只跑單一 App：
+
+```powershell
+.\run.ps1 run --apps hahago
+.\run.ps1 run --apps bitwalk,ahealth,walkearn
+```
+
+先看實際流程但不點擊：
+
+```powershell
+.\run.ps1 run --apps all --dry-run
+```
+
+**預設不會自己停在固定次數**：BITWALK 每天最多 50 個廣告獎勵，腳本會一直收，
+直到「收看廣告影片」按鈕消失或點了沒反應（App 今天收完了），或你手動停止。
+上限設定：BITWALK 同一按鈕最多 50 次、每個頁籤最多 60 輪；
+WALK EARN 每頁籤 8 輪、HAHAGO/AHEALTH 3 輪（其他 App 同一按鈕最多 2～3 次）。
+
+想手動限制時（選用）：
+
+```powershell
+.\run.ps1 run --apps ahealth --max-rewards 2      # 每個頁籤最多點 2 次
+.\run.ps1 run --apps bitwalk --stop-after 10      # 總共收滿 10 個獎勵就停
+```
+
+「獎勵」的計算：看完一則廣告（關閉或結束）或確認一次獎勵對話框算 1 個；
+點了沒反應、廣告逾時沒關掉都不算。點了沒反應的按鈕會略過、改找下一個，
+找不到按鈕時會先嘗試回到主畫面再找 2 次，才判定這個頁籤收完了。
+
+## 暫停 / 繼續 / 停止
+
+執行時畫面右上角會出現一個總在最上層的小視窗「**獎勵收取控制**」：
+
+| 按鈕 | 動作 |
+| --- | --- |
+| 暫停 | 目前的截圖／點擊結束後暫停（手機上的廣告會繼續播） |
+| 繼續 | 從暫停處繼續；暫停的時間不算進廣告計時，不會一繼續就判定逾時 |
+| 停止 | 會再確認一次；目前動作結束後停止並寫入 summary |
+
+關閉這個視窗只會把它縮小，不會停止收取。另外兩種控制方式：
+
+- 命令視窗按鍵（視窗需保持焦點）：`P` 暫停、`R` 繼續、`S` 停止、`Ctrl+C` 強制中斷。
+- 控制檔（適合從其他程式／排程控制）：在 `pc-collector\control\` 建立 `PAUSE`
+  檔就暫停、刪除就繼續；建立 `STOP` 檔就停止。上次留下的檔案會在開始時清掉。
+
+停止後會結束本次執行；不會繼續跑下一個 App。不想顯示控制視窗加上
+`--no-window`；完全不要暫停／停止功能（例如排程）加上 `--no-controls`。
+
+### 斷線、螢幕關閉、鎖定時
+
+腳本**不會因為這些情況自己結束**，只有按「停止」才會結束：
+
+- **手機斷線**（關掉無線偵錯、Wi-Fi 斷掉、拔掉 USB）：會顯示「手機連線中斷，等待重新連線」，
+  每 3 秒重試一次（含 `adb connect` 與搜尋無線偵錯的新連接埠）；重新開啟無線偵錯或接回 USB
+  後自動從中斷處繼續。無線偵錯換了新連接埠、或改用 USB 接同一支手機也認得。
+- **暫停後繼續**、或剛重新連上：會先檢查螢幕，關閉就喚醒；在鎖定畫面就顯示
+  「請手動解鎖」並等你解鎖（有 PIN／圖形鎖時腳本無法代為解鎖）。
+- 已收取的獎勵數量一定會寫進 `summary.json`，即使中途停止或發生錯誤。
+
+若執行後發現選取的 App 都沒有可收取獎勵，會跳出 Windows 通知。
+不需要通知時加上 `--no-notify`：
+
+```powershell
+.\run.ps1 run --apps all --no-notify
+```
+
+指定裝置（多台手機時）：
+
+```powershell
+.\run.ps1 doctor --serial <adb serial>
+```
+
+## 各 App 的流程
+
+### HAHAGO
+
+- 會先關閉「下次再說」等彈窗，再找一般「領取」按鈕。
+- 首頁「補領」在實測會開啟內容頁（不是直接領取），因此預設排除；
+  `HAHAGO Premium`／「一鍵領取當日哈幣獎勵」也排除，避免誤觸訂閱頁。
+- 如果目前帳號沒有其他可領取項目，腳本會以「沒有可收取獎勵」通知結束。
+- HAHAGO 的字型用 2 倍放大 OCR 才穩定；預設不使用 `uiautomator`。
+  `hahago.py` 的 `use_nodes` 改成 `True` 時會優先嘗試 UI 節點。
+
+### BITWALK
+
+- 「步行」頁的「收看廣告影片，獲得 5 倍的 BTC」。
+- **不點擊抽獎／轉盤**（`抽獎`、`幸運轉盤`、`轉盤`、`SPIN` 已移除），
+  只收廣告影片與一般領取。
+- 會避免「獲得多量 BTCp」、「每日可獲得!」、「抽獎準備中」、
+  「今天還可以抽獎…」、「距離下次抽獎還有…」這類標題／狀態文字。
+- BITWALK 的廣告 / 新手 Tips 可能再開啟 Play 商店；腳本會嘗試按返回並回到
+  BITWALK。若手機停在商店頁，下一次啟動會重新開啟 BITWALK。
+
+### AHEALTH
+
+- 只處理「首頁」的「領取」。
+- 「福利」頁的「賺錢遊戲 / 好友邀請接力 / 培育植物」目前**不自動點**：
+  實測點「領取」會進入遊戲、邀請或植物詳細頁，容易誤點評論/下載按鈕。
+- 若畫面顯示「今日點數已領完」，點擊後通常不會有變化，腳本會停止。
+- 若沒有可領取項目，會跳出「沒有可收取獎勵」通知。
+
+### WALK EARN
+
+- 啟動較慢（首次可能 30 秒以上），腳本會等待。
+- 「Home」頁：`Lucky box`、`Claim day 7 reward`、步數 `Claim`。
+- 「Mine」頁：`Get Gift`。
+- `GO` 採精確單字比對，不會誤點 `Your Goal`。
+
+## 廣告處理與禁止跳轉
+
+這部分參考 `reward-ad-guard` 的 `CloseButtonDetector`、`PackageClassifier`
+與 `RedirectDetector`：
+
+1. **禁止引導到其他 App / 網頁**：前景一旦切到瀏覽器、Play 商店、其他 App，
+   立即按返回並重新開啟目標獎勵 App。系統介面（權限視窗、桌面、輸入法）不當成跳轉。
+2. **不點商店 CTA**：`立即下載／安裝／Google Play／Learn more／前往商店`
+   以及廣告中的 `[Google Play>>]` 都不會被當成獎勵、NEXT 或關閉按鈕。
+3. **X 關閉鈕評分**：移植 `CloseButtonDetector` 的評分（文字、content-desc、
+   view id、角落位置、大小、CTA 排除），門檻 45 分。
+4. **影像 X 偵測**：OCR 看不到圖示 X 時，用 OpenCV 比對合成 X 模板，
+   找出畫面邊緣的 `[X]` 並點擊。
+5. **多則廣告**：出現 `NEXT AD ->`、`Next Ad`、`[>>]`、`[->]`、
+   `[看下一個]`、`看下一則`、`下一則廣告` 時會自動點擊，最多連續 8 次，
+   直到最後一則再找 X 關閉。
+   `[>>]` 若是圖示，OCR 看不到時也會用 OpenCV 比對 `>>` 箭頭。
+6. **等待廣告完成**：至少等待各 App 的 `ad_min_watch` 秒，才按 X 或
+   「關閉／略過／跳過／Skip／Close」。
+7. **找不到可信關閉鈕**：不盲點固定座標；停止該次操作、按返回鍵並寫入日誌。
+8. **Popup**：只有明確彈窗文字或實際 Dialog 節點才關閉；一般畫面的
+   `Close／Skip／關閉` 不會直接點擊。
+9. **OCR**：使用常駐 PowerShell OCR daemon；逾時、程序結束或解析失敗會
+   自動重啟並重試一次。預處理暫存檔在成功或失敗後都會刪除。
+
+廣告若是 Canvas/SurfaceView 或完全遮蔽文字，仍可能無法辨識；日誌與截圖會保留。
+
+## 輸出與日誌
+
+每次執行會建立：
+
+```
+pc-collector/runtime/<日期時間>/
+  events.jsonl
+  summary.json
+  hahago/*.png
+  hahago/*.ocr.json
+  ...
+```
+
+`events.jsonl` 記錄每一次啟動、切頁、點擊、偵測廣告與關閉結果。
+`*.png` 是當下截圖，方便回報或調整 OCR 關鍵字。OCR 前處理暫存檔為
+`*.ocr*.bmp`，會自動刪除。
+
+## 安全與限制
+
+- 只使用 ADB 的啟動、點擊、滑動、按鍵、截圖；沒有 root、沒有改系統設定。
+- 不使用 `am force-stop`，避免把其他 App/無障礙服務強制停止。
+- 無線偵錯的開關本身由 Android 控制；腳本只能連線已經開啟的無線偵錯，
+  或在你執行 `wireless` 時用 USB 轉 tcpip。第一次配對仍需人工完成。
+- 手機需解鎖、螢幕亮著；否則截圖會是鎖定畫面。
+- OCR 會受字型、廣告樣式、解析度影響。換手機或 App 改版後，先跑
+  `probe` / `scan`，再調整 `reward_collector/apps/*.py` 的關鍵字與頁籤。
+- 自動觀看廣告可能違反個別 App 的服務條款；請只用在自己有權限的帳號，
+  並自行承擔風險。腳本不會繞過驗證碼、地區限制或任何付費/風控機制。
+- 若出現驗證碼、身分驗證或異常提示，請停止自動流程並人工處理。
+
+## 免安裝版（其他電腦直接執行）
+
+建置可攜版：
+
+```powershell
+.\build_portable.ps1
+```
+
+輸出：
+
+```
+pc-collector/dist/RewardCollector/
+pc-collector/dist/RewardCollector-portable.zip
+```
+
+`dist/RewardCollector/run.bat` 可直接雙擊執行；這一包已包含：
+
+- Python runtime 與 Pillow
+- `scripts/ocr.ps1`（常駐 OCR daemon）、`scripts/toast.ps1`
+- `platform-tools/adb.exe` 與必要 DLL
+
+所以其他 Windows 電腦**不需要安裝 Python**。仍然需要：
+
+- Windows 的繁體中文 OCR 語言（`zh-Hant-TW`）
+- USB 偵錯驅動，或已配對的無線偵錯
+- 手機端 App 與帳號權限
+
+建置時需要 Python 與 PyInstaller（只有建置機需要）。
+
+## 開發
+
+單元測試：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+新增 App：在 `reward_collector/apps/` 建一個 `BaseApp` 子類，設定
+`package`、`reward_terms`、`avoid_terms`、`collection_tabs`、`chrome_terms`，
+再到 `reward_collector/apps/__init__.py` 註冊。先用：
+
+```powershell
+.\run.ps1 probe <app>
+```
+
+看 OCR 行、座標與候選，再調整關鍵字。

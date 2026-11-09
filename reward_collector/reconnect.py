@@ -1,0 +1,101 @@
+"""Keep a run alive when the phone disconnects (Wi-Fi drop, USB unplugged, the
+user pausing and walking away). The run waits and continues by itself once the
+phone is back; only the user's stop ends it (run_20261109_141534 ended with
+"device '192.168.137.219:5555' not found" after a 30-minute pause)."""
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+from .adb import Adb, AdbError, parse_devices, parse_mdns_services, _decode
+from .control import Control
+from .runlog import RunLog
+
+RETRY_SECONDS = 3.0
+REMIND_SECONDS = 60.0
+
+
+def find_same_device(adb: Adb, known_model: str = "") -> str | None:
+    """Serial of the phone this run was using, if it is online again.
+
+    Wireless debugging may come back on a different port (or as an mDNS name),
+    so besides the old serial, the same IP or the same model also counts.
+    """
+    old = adb.serial or ""
+    if old and ":" in old and "_adb-tls" not in old:
+        adb.raw(["connect", old], timeout=10)
+    proc = adb.raw(["mdns", "services"], timeout=8)
+    if proc is not None:
+        for target in parse_mdns_services(_decode(proc.stdout)):
+            adb.raw(["connect", target], timeout=10)
+    proc = adb.raw(["devices", "-l"], timeout=8)
+    if proc is None:
+        return None
+    online = [device for device in parse_devices(_decode(proc.stdout)) if device.online]
+    for device in online:
+        if device.serial == old:
+            return device.serial
+    ip = old.split(":", 1)[0] if ":" in old else ""
+    for device in online:
+        if ip and device.serial.startswith(ip + ":"):
+            return device.serial
+    if known_model:
+        same_model = [device for device in online if device.model == known_model]
+        if len(same_model) == 1:
+            return same_model[0].serial
+    return None
+
+
+def make_reconnect_handler(
+    control: Control,
+    logger: RunLog | None,
+    known_model: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+) -> Callable[[Adb], None]:
+    nesting = {"depth": 0}
+
+    def notify(message: str, event: str | None = None, **fields) -> None:
+        print(f"[連線] {message}", flush=True)
+        control.set_status(message)
+        if logger is not None and event:
+            logger.event(event, **fields)
+
+    def wait_online(adb: Adb) -> None:
+        started = time.monotonic()
+        last_remind = started
+        notify(
+            "手機連線中斷，等待重新連線…（重新開啟無線偵錯或接回 USB 後會自動繼續；可按停止結束）",
+            "device_disconnected",
+            serial=adb.serial,
+        )
+        while True:
+            control.checkpoint()
+            serial = find_same_device(adb, known_model)
+            if serial:
+                if serial != adb.serial:
+                    notify(f"手機改用新的連線位址：{serial}", "device_serial_changed", old=adb.serial, new=serial)
+                    adb.serial = serial
+                waited = round(time.monotonic() - started)
+                notify(f"手機已重新連線（等待 {waited} 秒），繼續執行", "device_reconnected", waited=waited)
+                return
+            now = time.monotonic()
+            if now - last_remind >= REMIND_SECONDS:
+                last_remind = now
+                notify(f"仍在等待手機重新連線（已等 {round((now - started) / 60)} 分鐘）")
+            sleep(RETRY_SECONDS)
+
+    def handler(adb: Adb) -> None:
+        nesting["depth"] += 1
+        try:
+            wait_online(adb)
+            if nesting["depth"] == 1:
+                # After a long disconnect the screen is usually off or locked.
+                try:
+                    adb.wait_until_usable(control.checkpoint, lambda msg: notify(msg, "device_lock_wait"))
+                except AdbError as exc:
+                    if logger is not None:
+                        logger.event("device_usable_check_error", error=str(exc))
+        finally:
+            nesting["depth"] -= 1
+
+    return handler

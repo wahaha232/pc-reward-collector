@@ -1,0 +1,17 @@
+# Run output: phone screenshots, OCR results, logs
+runtime/
+# PAUSE / STOP control files
+control/
+# Local backups made before larger changes
+_backup_*/
+# Build output (the portable zip is attached to GitHub Releases instead)
+build/
+dist/
+*.spec
+# Old single-file code dump
+ALL_CODE.txt
+
+__pycache__/
+*.pyc
+*.ocr*.png
+*.ocr*.bmp

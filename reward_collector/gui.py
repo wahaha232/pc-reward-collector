@@ -1,0 +1,530 @@
+"""Window interface (Tkinter) for the reward collector.
+
+The collection itself is the same code as `run.bat run ...` (cli.cmd_run). It
+runs in a background thread; the window talks to it only through a queue and
+the shared Control object. Everything printed is written to the console window
+as before (live progress stays visible in CMD) and copied into the window log.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .apps import all_apps
+from .cli import MAX_REWARD_COUNT, cmd_doctor, cmd_run
+from .control import Control, RunStopped
+from .paths import app_root, runtime_root
+from .theme import UI_FONT, apply_theme, palette, set_window_icon
+
+DEFAULT_APPS = ("bitwalk",)
+LOG_LIMIT_LINES = 3000
+POLL_MS = 200
+PREVIEW_EVERY_S = 2.0
+REWARD_RE = re.compile(r"已收取獎勵\s+(\d+)")
+
+
+class StreamTee:
+    """Writes to the original stream (CMD window) and copies text to a queue."""
+
+    def __init__(self, original, sink: "queue.Queue[tuple[str, object]]"):
+        self.original = original
+        self.sink = sink
+        self.encoding = getattr(original, "encoding", "utf-8") or "utf-8"
+        self.errors = getattr(original, "errors", "replace")
+
+    def write(self, text: str) -> int:
+        if self.original is not None:
+            try:
+                self.original.write(text)
+                self.original.flush()
+            except (OSError, ValueError, UnicodeError):
+                pass
+        if text:
+            self.sink.put(("log", text))
+        return len(text)
+
+    def flush(self) -> None:
+        if self.original is not None:
+            try:
+                self.original.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def build_run_args(apps: list[str], stop_after: int | None, connection: str = "auto") -> argparse.Namespace:
+    if not apps:
+        raise ValueError("請至少勾選一個 App")
+    if stop_after is not None and not (1 <= stop_after <= MAX_REWARD_COUNT):
+        raise ValueError(f"收取數量要在 1～{MAX_REWARD_COUNT} 之間")
+    return argparse.Namespace(
+        apps=",".join(apps),
+        serial=None,
+        connection=connection,
+        out=None,
+        quiet=False,
+        max_rewards=None,
+        dry_run=False,
+        no_notify=False,
+        no_controls=False,
+        no_window=True,
+        stop_after=stop_after,
+    )
+
+
+def find_latest_screenshot(run_dir: Path | None) -> Path | None:
+    """Newest phone screenshot written by the run (skips OCR temp files)."""
+    if run_dir is None or not run_dir.exists():
+        return None
+    newest: tuple[float, Path] | None = None
+    for path in run_dir.rglob("*.png"):
+        name = path.name
+        if ".ocr" in name or name.endswith("_small.png"):
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest[0]:
+            newest = (mtime, path)
+    return newest[1] if newest else None
+
+
+def format_elapsed(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+class RewardGui:
+    def __init__(self, root):
+        import tkinter as tk
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        self.tk = tk
+        self.root = root
+        self.events: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self.control: Control | None = None
+        self.worker: threading.Thread | None = None
+        self.run_dir: Path | None = None
+        self.started_at = 0.0
+        self.paused_since: float | None = None
+        self.paused_total = 0.0
+        self.rewards = 0
+        self.closing = False
+        self._preview_path: Path | None = None
+        self._preview_mtime = 0.0
+        self._preview_at = 0.0
+        self._photo = None
+
+        root.title("獎勵守衛 - PC 自動收取")
+        root.minsize(900, 660)
+        bold = (UI_FONT, 11, "bold")
+        set_window_icon(root)
+        self.theme_mode = apply_theme(root, "light")
+        self.sv = self.theme_mode != "native"
+
+        # --- device row
+        top = ttk.Frame(root, padding=(10, 8, 10, 0))
+        top.pack(fill="x")
+        ttk.Label(top, text="手機：").pack(side="left")
+        self.device_var = tk.StringVar(value="檢查中…")
+        ttk.Label(top, textvariable=self.device_var).pack(side="left")
+        ttk.Button(top, text="重新檢查", command=self.refresh_device).pack(side="left", padx=8)
+        ttk.Label(top, text="連線方式：").pack(side="left", padx=(16, 0))
+        self.connection_var = tk.StringVar(value="auto")
+        ttk.Combobox(
+            top, textvariable=self.connection_var, values=("auto", "usb", "wireless"), width=9, state="readonly"
+        ).pack(side="left")
+
+        # --- settings
+        settings = ttk.LabelFrame(root, text="收取設定", padding=10)
+        settings.pack(fill="x", padx=10, pady=8)
+        apps_row = ttk.Frame(settings)
+        apps_row.pack(fill="x")
+        ttk.Label(apps_row, text="App：").pack(side="left")
+        self.app_vars: dict[str, "tk.BooleanVar"] = {}
+        for app_cls in all_apps():
+            var = tk.BooleanVar(value=app_cls.key in DEFAULT_APPS)
+            self.app_vars[app_cls.key] = var
+            ttk.Checkbutton(apps_row, text=app_cls.name, variable=var).pack(side="left", padx=6)
+
+        count_row = ttk.Frame(settings)
+        count_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(count_row, text="收取數量：").pack(side="left")
+        self.count_mode = tk.StringVar(value="all")
+        ttk.Radiobutton(
+            count_row, text="收到 App 沒得收為止（或手動停止）", value="all", variable=self.count_mode,
+            command=self._sync_count,
+        ).pack(side="left", padx=6)
+        ttk.Radiobutton(
+            count_row, text="收滿", value="limit", variable=self.count_mode, command=self._sync_count
+        ).pack(side="left", padx=(16, 2))
+        self.count_var = tk.StringVar(value="10")
+        self.count_box = ttk.Spinbox(count_row, from_=1, to=MAX_REWARD_COUNT, textvariable=self.count_var, width=6)
+        self.count_box.pack(side="left")
+        ttk.Label(count_row, text="個就停").pack(side="left", padx=4)
+        self.dark_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            count_row,
+            text="深色模式",
+            variable=self.dark_var,
+            style="Switch.TCheckbutton" if self.sv else "TCheckbutton",
+            command=self.toggle_theme,
+        ).pack(side="right")
+        self._sync_count()
+
+        # --- control buttons
+        buttons = ttk.Frame(root, padding=(10, 0))
+        buttons.pack(fill="x")
+        self.start_btn = ttk.Button(
+            buttons, text="▶ 開始", command=self.start, style="Accent.TButton" if self.sv else "TButton"
+        )
+        self.pause_btn = ttk.Button(buttons, text="⏸ 暫停", command=self.pause)
+        self.resume_btn = ttk.Button(buttons, text="▶ 繼續", command=self.resume)
+        self.stop_btn = ttk.Button(buttons, text="■ 結束", command=self.stop)
+        for button in (self.start_btn, self.pause_btn, self.resume_btn, self.stop_btn):
+            button.pack(side="left", padx=4, ipadx=6, ipady=2)
+        ttk.Button(buttons, text="開啟紀錄資料夾", command=self.open_folder).pack(side="right", padx=4)
+        self.doctor_btn = ttk.Button(buttons, text="檢查環境", command=self.run_doctor)
+        self.doctor_btn.pack(side="right", padx=4)
+
+        # --- status
+        status = ttk.Frame(root, padding=(10, 8))
+        status.pack(fill="x")
+        self.state_var = tk.StringVar(value="待命")
+        self.state_label = tk.Label(
+            status, textvariable=self.state_var, font=bold, fg=palette(self.theme_mode)["muted"]
+        )
+        self.state_label.pack(side="left")
+        self.detail_var = tk.StringVar(value="")
+        ttk.Label(status, textvariable=self.detail_var).pack(side="left", padx=12)
+        self.summary_var = tk.StringVar(value="已收取 0 個　耗時 00:00")
+        ttk.Label(status, textvariable=self.summary_var, font=bold).pack(side="right")
+
+        # --- preview + log
+        body = ttk.Frame(root, padding=(10, 0, 10, 10))
+        body.pack(fill="both", expand=True)
+        preview_box = ttk.LabelFrame(body, text="目前畫面", padding=4)
+        preview_box.pack(side="left", fill="y")
+        self.preview = tk.Label(preview_box, text="（開始後顯示手機截圖）", width=30, anchor="center", bg="#f2f2f2")
+        self.preview.pack(fill="both", expand=True)
+        log_box = ttk.LabelFrame(body, text="執行紀錄（與 CMD 視窗相同）", padding=4)
+        log_box.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.log = ScrolledText(log_box, font=("Consolas", 10), wrap="word", state="disabled", height=20)
+        self.log.pack(fill="both", expand=True)
+
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._apply_colors()
+        self._update_buttons()
+        self.refresh_device()
+        root.after(POLL_MS, self._poll)
+
+    # ------------------------------------------------------------ appearance
+
+    def toggle_theme(self) -> None:
+        self.theme_mode = apply_theme(self.root, "dark" if self.dark_var.get() else "light")
+        self.sv = self.theme_mode != "native"
+        self._apply_colors()
+
+    def _apply_colors(self) -> None:
+        """Plain tk widgets are not styled by the ttk theme: colour them to match."""
+        if self.theme_mode == "native":
+            return
+        colors = palette(self.theme_mode)
+        self.state_label.config(bg=colors["bg"])
+        self.preview.config(bg=colors["panel"], fg=colors["muted"])
+        self.log.config(bg=colors["text_bg"], fg=colors["fg"], insertbackground=colors["fg"])
+
+    # ------------------------------------------------------------ settings
+
+    def _sync_count(self) -> None:
+        self.count_box.config(state="normal" if self.count_mode.get() == "limit" else "disabled")
+
+    def selected_apps(self) -> list[str]:
+        return [key for key, var in self.app_vars.items() if var.get()]
+
+    def selected_count(self) -> int | None:
+        if self.count_mode.get() != "limit":
+            return None
+        raw = self.count_var.get().strip()
+        if not raw.isdigit():
+            raise ValueError("收取數量請輸入數字")
+        return int(raw)
+
+    # ------------------------------------------------------------ actions
+
+    @property
+    def running(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
+    def start(self) -> None:
+        from tkinter import messagebox
+
+        if self.running:
+            return
+        try:
+            args = build_run_args(self.selected_apps(), self.selected_count(), self.connection_var.get())
+        except ValueError as exc:
+            messagebox.showwarning("設定有誤", str(exc), parent=self.root)
+            return
+        self.control = Control(enabled=True, window=False, control_dir=app_root() / "control")
+        self.run_dir = None
+        self.rewards = 0
+        self.started_at = time.monotonic()
+        self.paused_total = 0.0
+        self.paused_since = None
+        self._preview_path = None
+        self._append_log(f"\n===== 開始收取：{args.apps}，" + (
+            f"收滿 {args.stop_after} 個就停" if args.stop_after else "收到 App 沒得收為止") + " =====\n")
+        self.worker = threading.Thread(target=self._run_worker, args=(args, self.control), daemon=True)
+        self.worker.start()
+        self._update_buttons()
+
+    def _run_worker(self, args: argparse.Namespace, control: Control) -> None:
+        code: object = None
+        try:
+            code = cmd_run(args, control=control, on_started=lambda path, device: self.events.put(
+                ("started", (path, getattr(device, "serial", ""), getattr(device, "model", "")))
+            ))
+        except RunStopped:
+            code = 130
+        except Exception as exc:  # noqa: BLE001 - show any failure in the window
+            print(f"[錯誤] {exc}", flush=True)
+            code = f"錯誤：{exc}"
+        finally:
+            self.events.put(("done", code))
+
+    def pause(self) -> None:
+        if self.control and self.running:
+            self.control.pause("window")
+
+    def resume(self) -> None:
+        if self.control and self.running:
+            self.control.resume("window")
+
+    def stop(self) -> None:
+        from tkinter import messagebox
+
+        if self.control and self.running and messagebox.askyesno(
+            "結束收取", "確定要結束這次收取嗎？", parent=self.root
+        ):
+            self.control.stop("window")
+
+    def open_folder(self) -> None:
+        target = self.run_dir if self.run_dir and self.run_dir.exists() else runtime_root()
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(target))  # type: ignore[attr-defined]  # Windows only
+        except (AttributeError, OSError) as exc:
+            self._append_log(f"[錯誤] 無法開啟資料夾：{exc}\n")
+
+    def run_doctor(self) -> None:
+        if self.running:
+            return
+        self.doctor_btn.config(state="disabled")
+        args = argparse.Namespace(serial=None, connection=self.connection_var.get(), out=None, quiet=False)
+
+        def work() -> None:
+            try:
+                cmd_doctor(args)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[錯誤] {exc}", flush=True)
+            finally:
+                self.events.put(("doctor_done", None))
+
+        self._append_log("\n===== 檢查環境 =====\n")
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_device(self) -> None:
+        self.device_var.set("檢查中…")
+
+        def work() -> None:
+            try:
+                from .adb import Adb, connection_kind
+
+                devices = [device for device in Adb().devices() if device.online]
+                if not devices:
+                    text = "未連線（請接 USB 或開啟無線偵錯）"
+                else:
+                    text = "、".join(
+                        f"{device.model or device.serial}（{'無線' if connection_kind(device.serial) == 'wireless' else 'USB'} {device.serial}）"
+                        for device in devices
+                    )
+            except Exception as exc:  # noqa: BLE001
+                text = f"無法檢查：{exc}"
+            self.events.put(("device", text))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_close(self) -> None:
+        from tkinter import messagebox
+
+        if not self.running:
+            self.root.destroy()
+            return
+        if messagebox.askyesno("結束程式", "正在收取中，要結束收取並關閉程式嗎？", parent=self.root):
+            self.closing = True
+            if self.control:
+                self.control.stop("window")
+            self.state_var.set("結束中，目前動作完成後關閉…")
+
+    # ------------------------------------------------------------ refresh loop
+
+    def _append_log(self, text: str) -> None:
+        self.log.config(state="normal")
+        self.log.insert("end", text)
+        lines = int(self.log.index("end-1c").split(".")[0])
+        if lines > LOG_LIMIT_LINES:
+            self.log.delete("1.0", f"{lines - LOG_LIMIT_LINES}.0")
+        self.log.see("end")
+        self.log.config(state="disabled")
+
+    def _poll(self) -> None:
+        chunks: list[str] = []
+        while True:
+            try:
+                kind, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                chunks.append(str(payload))
+                for match in REWARD_RE.finditer(str(payload)):
+                    self.rewards = max(self.rewards, int(match.group(1)))
+            elif kind == "started":
+                path, serial, model = payload  # type: ignore[misc]
+                self.run_dir = Path(path)
+                self.device_var.set(f"{model or serial}（{serial}）　● 收取中")
+            elif kind == "device":
+                self.device_var.set(str(payload))
+            elif kind == "doctor_done":
+                self.doctor_btn.config(state="normal")
+            elif kind == "done":
+                self._finish(payload)
+        if chunks:
+            self._append_log("".join(chunks))
+        self._refresh_status()
+        self._refresh_preview()
+        self._update_buttons()
+        if self.closing and not self.running:
+            self.root.destroy()
+            return
+        self.root.after(POLL_MS, self._poll)
+
+    def _finish(self, code: object) -> None:
+        if code == 0:
+            message = "完成"
+        elif code == 130:
+            message = "已結束"
+        elif code == 2:
+            message = "完成（有錯誤，請看紀錄）"
+        else:
+            message = f"結束：{code}"
+        self.state_var.set(message)
+        self.state_label.config(fg=palette(self.theme_mode)["muted"])
+        self._append_log(f"===== {message}，共收取 {self.rewards} 個獎勵 =====\n")
+        self.refresh_device()
+
+    def _refresh_status(self) -> None:
+        control = self.control
+        if not self.running or control is None:
+            if self.started_at:
+                self.summary_var.set(f"已收取 {self.rewards} 個　耗時 {format_elapsed(self._elapsed())}")
+            return
+        now = time.monotonic()
+        if control.paused and self.paused_since is None:
+            self.paused_since = now
+        elif not control.paused and self.paused_since is not None:
+            self.paused_total += now - self.paused_since
+            self.paused_since = None
+        if control.stopped:
+            self.state_var.set("結束中…（目前動作完成後結束）")
+            self.state_label.config(fg="#b00020")
+        elif control.paused:
+            self.state_var.set("⏸ 已暫停")
+            self.state_label.config(fg="#b26a00")
+        else:
+            self.state_var.set("▶ 收取中")
+            self.state_label.config(fg="#1b7f3b")
+        self.detail_var.set(control.status)
+        self.summary_var.set(f"已收取 {self.rewards} 個　耗時 {format_elapsed(self._elapsed())}")
+
+    def _elapsed(self) -> float:
+        if not self.started_at:
+            return 0.0
+        paused = self.paused_total + ((time.monotonic() - self.paused_since) if self.paused_since else 0.0)
+        return time.monotonic() - self.started_at - paused
+
+    def _refresh_preview(self) -> None:
+        now = time.monotonic()
+        if now - self._preview_at < PREVIEW_EVERY_S:
+            return
+        self._preview_at = now
+        path = find_latest_screenshot(self.run_dir)
+        if path is None:
+            return
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return
+        if path == self._preview_path and mtime == self._preview_mtime:
+            return
+        try:
+            from PIL import Image, ImageTk
+
+            with Image.open(path) as image:
+                image.thumbnail((240, 520))
+                self._photo = ImageTk.PhotoImage(image.copy())
+        except Exception:  # noqa: BLE001 - a half-written PNG is retried next time
+            return
+        self._preview_path, self._preview_mtime = path, mtime
+        self.preview.config(image=self._photo, text="", width=240)
+
+    def _update_buttons(self) -> None:
+        running = self.running
+        paused = bool(self.control and self.control.paused)
+        stopping = bool(self.control and self.control.stopped)
+        self.start_btn.config(state="disabled" if running else "normal")
+        self.pause_btn.config(state="normal" if running and not paused and not stopping else "disabled")
+        self.resume_btn.config(state="normal" if running and paused else "disabled")
+        self.stop_btn.config(state="normal" if running and not stopping else "disabled")
+        self.doctor_btn.config(state="disabled" if running else self.doctor_btn.cget("state"))
+
+
+def _enable_dpi_awareness() -> None:
+    """Sharp text on high-DPI screens (otherwise Windows bitmap-scales the window)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+
+
+def main_gui() -> int:
+    import tkinter as tk
+
+    _enable_dpi_awareness()
+    root = tk.Tk()
+    gui = RewardGui(root)
+    original_out, original_err = sys.stdout, sys.stderr
+    sys.stdout = StreamTee(original_out, gui.events)
+    sys.stderr = StreamTee(original_err, gui.events)
+    print("獎勵守衛 - PC 自動收取（視窗版）已開啟；執行過程會同時顯示在這個 CMD 視窗與程式視窗。", flush=True)
+    try:
+        root.mainloop()
+    finally:
+        sys.stdout, sys.stderr = original_out, original_err
+    return 0
