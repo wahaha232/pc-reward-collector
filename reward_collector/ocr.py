@@ -23,6 +23,10 @@ class OcrError(RuntimeError):
     pass
 
 
+class OcrImageError(OcrError):
+    """The OCR script reported an error for one image; the daemon itself is fine."""
+
+
 @dataclass(frozen=True)
 class OcrWord:
     text: str
@@ -142,7 +146,7 @@ class OcrMatch:
 def parse_ocr_json(payload: str) -> OcrResult:
     data = json.loads(payload)
     if isinstance(data, dict) and data.get("error"):
-        raise OcrError(str(data["error"]))
+        raise OcrImageError(str(data["error"]))
     lines: list[OcrLine] = []
     for raw_line in data.get("lines", []):
         bounds = Bounds(
@@ -376,6 +380,10 @@ class _OcrWorker:
                     if line is None:
                         raise OcrError("OCR worker exited unexpectedly")
                     return parse_ocr_json(line)
+                except OcrImageError:
+                    # A bad / unreadable image: restarting PowerShell (1-2 s) and
+                    # retrying the same file would only fail again.
+                    raise
                 except (BrokenPipeError, OSError, OcrError, ValueError) as exc:
                     last_error = exc
                     try:

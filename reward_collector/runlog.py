@@ -7,6 +7,36 @@ from pathlib import Path
 from typing import Any
 
 
+RUN_DIR_PREFIXES = ("run_", "scan_", "doctor_", "probe_")
+
+
+def prune_old_runs(runtime: Path, days: float = 7, now: float | None = None) -> tuple[int, int]:
+    """Delete run folders under `runtime` not modified for `days` days.
+
+    Only folders the collector creates (run_/scan_/doctor_/probe_ prefixes) are
+    touched. Returns (folders removed, bytes freed).
+    """
+    import shutil
+
+    if not runtime.is_dir():
+        return 0, 0
+    cutoff = (time.time() if now is None else now) - days * 86400
+    removed = freed = 0
+    for folder in runtime.iterdir():
+        if not folder.is_dir() or not folder.name.startswith(RUN_DIR_PREFIXES):
+            continue
+        try:
+            if folder.stat().st_mtime >= cutoff:
+                continue
+            size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+            shutil.rmtree(folder)
+        except OSError:
+            continue
+        removed += 1
+        freed += size
+    return removed, freed
+
+
 class RunLog:
     def __init__(self, root: Path, quiet: bool = False):
         self.root = root

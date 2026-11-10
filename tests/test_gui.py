@@ -53,20 +53,28 @@ class HelpersTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gui.build_run_args(["bitwalk"], 0)
 
-    def test_latest_screenshot_skips_ocr_temp_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "bitwalk").mkdir()
-            old = root / "bitwalk" / "001_a.png"
-            new = root / "bitwalk" / "002_b.png"
-            temp = root / "bitwalk" / "002_b.ocr2.png"
-            for path in (old, new, temp):
-                path.write_bytes(b"x")
-            os.utime(old, (1, 1))
-            os.utime(new, (2, 2))
-            os.utime(temp, (3, 3))
-            self.assertEqual(gui.find_latest_screenshot(root), new)
+    def test_latest_screenshot_comes_from_capture_not_a_scan(self):
+        from reward_collector import screen
+
+        root = Path(tempfile.gettempdir()) / "run_x"
+        shot = root / "bitwalk" / "002_b.png"
+        with patch.object(Path, "rglob", side_effect=AssertionError("no folder scan")):
+            screen._set_latest(shot)
+            self.assertEqual(gui.find_latest_screenshot(root), shot)
+            # A screenshot of another run is not shown.
+            self.assertIsNone(gui.find_latest_screenshot(Path(tempfile.gettempdir()) / "run_y"))
         self.assertIsNone(gui.find_latest_screenshot(None))
+
+    def test_reward_total_sums_apps(self):
+        text = "[BITWALK] 已收取獎勵 4\n[BITWALK] 已收取獎勵 5\n[WALK EARN] 已收取獎勵 2/10\n"
+        totals = {}
+        for match in gui.REWARD_RE.finditer(text):
+            totals[match.group(1)] = int(match.group(2))
+        self.assertEqual(sum(totals.values()), 7)  # max() used to show 5
+
+    def test_keep_screenshots_flag(self):
+        self.assertFalse(gui.build_run_args(["bitwalk"], None).keep_screenshots)
+        self.assertTrue(gui.build_run_args(["bitwalk"], None, keep_screenshots=True).keep_screenshots)
 
     def test_format_elapsed(self):
         self.assertEqual(gui.format_elapsed(65), "01:05")

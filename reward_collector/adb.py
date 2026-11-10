@@ -84,7 +84,8 @@ def parse_devices(output: str) -> list[DeviceInfo]:
     devices: list[DeviceInfo] = []
     for line in output.splitlines():
         line = line.strip()
-        if not line or line.startswith("List of devices"):
+        # "* daemon not running; starting now at tcp:5037" is a status line, not a device.
+        if not line or line.startswith("List of devices") or line.startswith("*"):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -200,21 +201,7 @@ class Adb:
 
     def mdns_services(self) -> list[str]:
         proc = self.run(["mdns", "services"], timeout=10)
-        targets: list[str] = []
-        for line in _decode(proc.stdout).splitlines():
-            line = line.strip()
-            if "_adb-tls-connect._tcp" not in line:
-                continue
-            parts = line.split()
-            if len(parts) == 1:
-                targets.append(parts[0])
-                continue
-            endpoint = parts[-1]
-            if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", endpoint):
-                targets.append(endpoint)
-            else:
-                targets.append(parts[0])
-        return targets
+        return parse_mdns_services(_decode(proc.stdout))
 
     def connect(self, target: str) -> str:
         proc = self.run(["connect", target], timeout=20)

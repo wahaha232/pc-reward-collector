@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
@@ -243,7 +244,7 @@ class BaseApp:
         # A run-wide sequence number keeps every screenshot: labels such as ad_00 or
         # popup_0 restart on each call and used to overwrite earlier evidence.
         self._shot_seq = getattr(self, "_shot_seq", 0) + 1
-        return capture(
+        snapshot = capture(
             self.adb,
             self.out_dir,
             f"{self._shot_seq:03d}_{label}",
@@ -251,6 +252,33 @@ class BaseApp:
             use_ui_tree=self.use_nodes,
             ocr_scale=self.ocr_scale,
         )
+        shots = getattr(self, "_ad_shots", None)
+        if shots is not None:
+            shots.append(snapshot.image)
+        return snapshot
+
+    # Delete the in-between polling screenshots of an ad that ended normally
+    # (a full BITWALK day was ~700 MB); the first and last frame are kept, and
+    # everything is kept for ads that timed out or were blocked.
+    keep_screenshots = False
+    PRUNE_OUTCOMES = frozenset({"ad_closed", "ad_ended"})
+
+    def _prune_ad_shots(self, shots: list[Path], outcome: str) -> None:
+        if self.keep_screenshots or outcome not in self.PRUNE_OUTCOMES or len(shots) <= 2:
+            return
+        removed = 0
+        freed = 0
+        for image in shots[1:-1]:
+            for path in (image, image.with_name(image.stem + ".ocr.json"), image.with_name(image.stem + ".ui.xml")):
+                try:
+                    size = path.stat().st_size
+                    path.unlink()
+                except OSError:
+                    continue
+                removed += 1
+                freed += size
+        if removed:
+            self.logger.event("ad_shots_pruned", app=self.key, files=removed, freed_mb=round(freed / 1e6, 1))
 
     def ensure_ready(self) -> None:
         for index in range(4):
@@ -1097,6 +1125,21 @@ class BaseApp:
     end_card_timeout = 40.0
 
     def handle_ad(self, assume_ad: bool = False) -> str:
+        outer = getattr(self, "_ad_shots", None)
+        shots: list[Path] = []
+        self._ad_shots = shots
+        outcome = "error"
+        try:
+            outcome = self._handle_ad(assume_ad)
+            return outcome
+        finally:
+            self._ad_shots = outer
+            if outer is not None:
+                outer.extend(shots)
+            else:
+                self._prune_ad_shots(shots, outcome)
+
+    def _handle_ad(self, assume_ad: bool = False) -> str:
         start = time.monotonic()
         deadline = start + self.ad_timeout
         segment_start = start

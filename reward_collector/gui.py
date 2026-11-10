@@ -20,13 +20,15 @@ from .apps import all_apps
 from .cli import MAX_REWARD_COUNT, cmd_doctor, cmd_run
 from .control import Control, RunStopped
 from .paths import app_root, runtime_root
+from .screen import latest_screenshot
 from .theme import UI_FONT, apply_theme, palette, set_window_icon
 
 DEFAULT_APPS = ("bitwalk",)
 LOG_LIMIT_LINES = 3000
 POLL_MS = 200
 PREVIEW_EVERY_S = 2.0
-REWARD_RE = re.compile(r"已收取獎勵\s+(\d+)")
+# "[BITWALK] 已收取獎勵 12" or "…12/50": the count is per app, so totals are summed per app.
+REWARD_RE = re.compile(r"\[([^\]\n]+)\]\s*已收取獎勵\s+(\d+)")
 
 
 class StreamTee:
@@ -60,7 +62,9 @@ class StreamTee:
         return False
 
 
-def build_run_args(apps: list[str], stop_after: int | None, connection: str = "auto") -> argparse.Namespace:
+def build_run_args(
+    apps: list[str], stop_after: int | None, connection: str = "auto", keep_screenshots: bool = False
+) -> argparse.Namespace:
     if not apps:
         raise ValueError("請至少勾選一個 App")
     if stop_after is not None and not (1 <= stop_after <= MAX_REWARD_COUNT):
@@ -77,25 +81,25 @@ def build_run_args(apps: list[str], stop_after: int | None, connection: str = "a
         no_controls=False,
         no_window=True,
         stop_after=stop_after,
+        keep_screenshots=keep_screenshots,
     )
 
 
 def find_latest_screenshot(run_dir: Path | None) -> Path | None:
-    """Newest phone screenshot written by the run (skips OCR temp files)."""
-    if run_dir is None or not run_dir.exists():
+    """Newest phone screenshot of this run, as recorded by screen.capture().
+
+    No folder scan: a long run has hundreds of files and this runs every 2 s.
+    """
+    if run_dir is None:
         return None
-    newest: tuple[float, Path] | None = None
-    for path in run_dir.rglob("*.png"):
-        name = path.name
-        if ".ocr" in name or name.endswith("_small.png"):
-            continue
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        if newest is None or mtime > newest[0]:
-            newest = (mtime, path)
-    return newest[1] if newest else None
+    path = latest_screenshot()
+    if path is None:
+        return None
+    try:
+        path.relative_to(run_dir)
+    except ValueError:
+        return None
+    return path
 
 
 def format_elapsed(seconds: float) -> str:
@@ -121,6 +125,7 @@ class RewardGui:
         self.paused_since: float | None = None
         self.paused_total = 0.0
         self.rewards = 0
+        self.app_rewards: dict[str, int] = {}
         self.closing = False
         self._preview_path: Path | None = None
         self._preview_mtime = 0.0
@@ -174,6 +179,12 @@ class RewardGui:
         self.count_box = ttk.Spinbox(count_row, from_=1, to=MAX_REWARD_COUNT, textvariable=self.count_var, width=6)
         self.count_box.pack(side="left")
         ttk.Label(count_row, text="個就停").pack(side="left", padx=4)
+        self.keep_shots_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            apps_row,
+            text="保留所有截圖（不自動清理）",
+            variable=self.keep_shots_var,
+        ).pack(side="right")
         self.dark_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             count_row,
@@ -274,13 +285,19 @@ class RewardGui:
         if self.running:
             return
         try:
-            args = build_run_args(self.selected_apps(), self.selected_count(), self.connection_var.get())
+            args = build_run_args(
+                self.selected_apps(),
+                self.selected_count(),
+                self.connection_var.get(),
+                keep_screenshots=self.keep_shots_var.get(),
+            )
         except ValueError as exc:
             messagebox.showwarning("設定有誤", str(exc), parent=self.root)
             return
         self.control = Control(enabled=True, window=False, control_dir=app_root() / "control")
         self.run_dir = None
         self.rewards = 0
+        self.app_rewards: dict[str, int] = {}
         self.started_at = time.monotonic()
         self.paused_total = 0.0
         self.paused_since = None
@@ -400,7 +417,8 @@ class RewardGui:
             if kind == "log":
                 chunks.append(str(payload))
                 for match in REWARD_RE.finditer(str(payload)):
-                    self.rewards = max(self.rewards, int(match.group(1)))
+                    self.app_rewards[match.group(1)] = int(match.group(2))
+                    self.rewards = sum(self.app_rewards.values())
             elif kind == "started":
                 path, serial, model = payload  # type: ignore[misc]
                 self.run_dir = Path(path)

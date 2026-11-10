@@ -18,14 +18,25 @@ from .ocr import OcrError, run_windows_ocr, windows_ocr_available
 from .paths import app_root, runtime_root
 from .reconnect import make_reconnect_handler
 from .redirect import register_device_system_packages
-from .runlog import RunLog
+from .runlog import RunLog, prune_old_runs
 
 
 def stamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+KEEP_RUNS_DAYS = 7
+
+
 def make_run_log(args: argparse.Namespace, prefix: str) -> RunLog:
+    if not getattr(args, "keep_screenshots", False):
+        removed, freed = prune_old_runs(runtime_root(), days=KEEP_RUNS_DAYS)
+        if removed:
+            print(
+                f"[清理] 已刪除 {removed} 個超過 {KEEP_RUNS_DAYS} 天的執行紀錄資料夾"
+                f"（{freed / 1e6:.0f} MB；加上 --keep-screenshots 可保留）",
+                flush=True,
+            )
     if args.out:
         root = Path(args.out).expanduser().resolve()
     else:
@@ -283,6 +294,7 @@ def cmd_run(
             try:
                 control.checkpoint()
                 app = app_cls(adb, logger, control)
+                app.keep_screenshots = bool(getattr(args, "keep_screenshots", False))
                 result = app.collect(
                     dry_run=args.dry_run, max_rewards=args.max_rewards, stop_after=remaining
                 )
@@ -475,6 +487,7 @@ def interactive_menu() -> int:
         no_notify=False,
         no_controls=False,
         no_window=False,
+        keep_screenshots=False,
         stop_after=stop_after,
     )
     return cmd_run(args)
@@ -595,6 +608,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="完全不提供暫停／繼續／停止（鍵盤、控制視窗、PAUSE/STOP 檔都關閉）",
     )
     run.add_argument("--no-window", action="store_true", help="不顯示「獎勵收取控制」視窗（鍵盤與控制檔仍可用）")
+    run.add_argument(
+        "--keep-screenshots",
+        action="store_true",
+        help="保留所有截圖：不刪成功廣告的中間截圖，也不清除超過 7 天的執行紀錄",
+    )
     run.set_defaults(func=cmd_run)
 
     menu = sub.add_parser("menu", help="互動選單：選擇要收取的 App")

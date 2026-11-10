@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -100,6 +101,22 @@ class Snapshot:
         return match.text if match else ""
 
 
+_latest_lock = threading.Lock()
+_latest: Path | None = None
+
+
+def _set_latest(path: Path) -> None:
+    global _latest
+    with _latest_lock:
+        _latest = path
+
+
+def latest_screenshot() -> Path | None:
+    """Path of the most recent phone screenshot taken by capture() (any thread)."""
+    with _latest_lock:
+        return _latest
+
+
 def capture(
     adb: Adb,
     out_dir: Path,
@@ -114,6 +131,7 @@ def capture(
     # seconds later) paired the image with whatever app was on top by then.
     foreground = adb.foreground()
     image = adb.screenshot(out_dir / f"{safe_label}.png")
+    _set_latest(image)
     ocr = run_windows_ocr(image, scale=ocr_scale)
     payload = {
         "engine": ocr.engine,

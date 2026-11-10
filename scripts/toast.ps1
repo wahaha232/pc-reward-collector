@@ -25,7 +25,10 @@ try {
     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
     $xml.LoadXml($template)
     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("Reward Collector").Show($toast)
+    # An unregistered AppID such as "Reward Collector" can be dropped silently by
+    # Windows 10/11; Windows PowerShell's own AUMID is always registered.
+    $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
 }
 catch {
     [Console]::Error.WriteLine($_.Exception.Message)

@@ -162,7 +162,27 @@ def _synthetic_next(size: int, thickness: int, invert: bool = False):
     return template
 
 
-def find_next_arrows(image_path: Path, width: int, height: int, threshold: float = 0.72) -> list[XClose]:
+def next_arrow_regions(width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """Where icon-only next-ad controls sit: a top band and a bottom band, full width.
+
+    The middle of the screen is ad content; searching the whole screenshot took
+    ~2.8 s per call and matched decorative chevrons there.
+    """
+    portrait = height >= width
+    top1 = int(height * (0.035 if portrait else 0.0))
+    top2 = int(height * (0.18 if portrait else 0.28))
+    bottom1 = int(height * (0.72 if portrait else 0.65))
+    bottom2 = int(height * 0.97)
+    return [(0, top1, width, top2), (0, bottom1, width, bottom2)]
+
+
+def find_next_arrows(
+    image_path: Path,
+    width: int,
+    height: int,
+    threshold: float = 0.72,
+    regions: list[tuple[int, int, int, int]] | None = None,
+) -> list[XClose]:
     """Find icon-based >> / next-ad controls when OCR cannot read the glyphs."""
     try:
         import cv2
@@ -176,33 +196,36 @@ def find_next_arrows(image_path: Path, width: int, height: int, threshold: float
         return []
     if image is None:
         return []
+    if regions is None:
+        img_h, img_w = image.shape[:2]
+        regions = next_arrow_regions(img_w, img_h)
 
     candidates: list[XClose] = []
-    for size in (36, 44, 52, 60, 68, 76, 84):
-        thickness = max(3, size // 9)
-        for invert in (False, True):
-            template = _synthetic_next(size, thickness, invert=invert)
-            result = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
-            while True:
-                _, score, _, location = cv2.minMaxLoc(result)
-                if score < threshold:
-                    break
-                x, y = location
-                candidates.append(
-                    XClose(
-                        bounds=Bounds(x, y, x + size, y + size),
-                        score=float(score),
+    for rx1, ry1, rx2, ry2 in regions:
+        roi = image[max(0, ry1):max(0, ry2), max(0, rx1):max(0, rx2)]
+        if roi.size == 0:
+            continue
+        for size in (36, 44, 52, 60, 68, 76, 84):
+            if size >= roi.shape[0] or size >= roi.shape[1]:
+                continue
+            thickness = max(3, size // 9)
+            for invert in (False, True):
+                template = _synthetic_next(size, thickness, invert=invert)
+                result = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
+                for _ in range(10):
+                    _, score, _, location = cv2.minMaxLoc(result)
+                    if score < threshold:
+                        break
+                    x, y = location
+                    left, top = max(0, rx1) + x, max(0, ry1) + y
+                    candidates.append(XClose(bounds=Bounds(left, top, left + size, top + size), score=float(score)))
+                    cv2.rectangle(
+                        result,
+                        (max(0, x - size // 2), max(0, y - size // 2)),
+                        (min(result.shape[1] - 1, x + size // 2), min(result.shape[0] - 1, y + size // 2)),
+                        -1.0,
+                        -1,
                     )
-                )
-                cv2.rectangle(
-                    result,
-                    (max(0, x - size // 2), max(0, y - size // 2)),
-                    (min(result.shape[1] - 1, x + size // 2), min(result.shape[0] - 1, y + size // 2)),
-                    -1.0,
-                    -1,
-                )
-                if len(candidates) > 80:
-                    break
 
     filtered: list[XClose] = []
     for candidate in sorted(candidates, key=lambda item: item.score, reverse=True):
