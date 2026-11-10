@@ -32,7 +32,7 @@ def make_result(lines):
 
 
 class ProfilesTest(unittest.TestCase):
-    def test_four_apps_have_packages(self):
+    def test_apps_have_packages(self):
         self.assertEqual(
             {app.key: app.package for app in all_apps()},
             {
@@ -40,12 +40,14 @@ class ProfilesTest(unittest.TestCase):
                 "bitwalk": "jp.paddleinc.walk",
                 "ahealth": "com.tracerofficial",
                 "walkearn": "com.walkearn.stepscash",
+                "linewalk": "com.linecorp.LGWKTW",
             },
         )
 
     def test_resolve_aliases(self):
         self.assertEqual([app.key for app in resolve_apps("hahago,walk-earn")], ["hahago", "walkearn"])
-        self.assertEqual(len(resolve_apps("all")), 4)
+        self.assertEqual([app.key for app in resolve_apps("line")], ["linewalk"])
+        self.assertEqual(len(resolve_apps("all")), 5)
         with self.assertRaises(ValueError):
             resolve_apps("unknown")
 

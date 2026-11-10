@@ -515,8 +515,16 @@ class BaseApp:
             if not self._valid_tap_bounds(candidate.bounds, size=(width, height)):
                 self.logger.event("skip_invalid_bounds", app=self.key, text=candidate.text)
                 continue
+            allowed = getattr(self, "_candidate_allowed", None)
+            if allowed is not None and not allowed(candidate, snapshot):
+                self.logger.event("skip_not_allowed", app=self.key, text=candidate.text)
+                continue
             return candidate
         return None
+
+    def _candidate_allowed(self, candidate: Target, snapshot: Snapshot) -> bool:
+        """App-specific last check on a reward candidate (default: allowed)."""
+        return True
 
     def _reward_done(self, result: CollectResult, kind: str) -> None:
         """Count one collected reward (a finished ad or a confirmed reward dialog)."""

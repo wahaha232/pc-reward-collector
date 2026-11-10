@@ -417,13 +417,14 @@ def parse_app_choice(raw: str) -> list[str]:
     value = raw.strip().casefold()
     if value in ("q", "quit", "0"):
         return []
-    if not value or value in ("a", "all", "5"):
+    all_choice = str(len(apps) + 1)  # the number after the last app means "all"
+    if not value or value in ("a", "all", all_choice):
         return [app.key for app in apps]
     selected: list[str] = []
     for token in re.split(r"[\s,;]+", value):
         if not token:
             continue
-        if token in ("a", "all", "5"):
+        if token in ("a", "all", all_choice):
             return [app.key for app in apps]
         if token.isdigit():
             index = int(token)
@@ -447,10 +448,11 @@ def interactive_menu() -> int:
     print("=" * 42)
     for index, app in enumerate(apps, 1):
         print(f"  {index}. {app.name:<10} {app.package}")
-    print("  5. 全部（4 個 App）")
+    all_choice = len(apps) + 1
+    print(f"  {all_choice}. 全部（{len(apps)} 個 App）")
     print("  q. 離開")
     try:
-        raw = input("\n選擇要收取的 App（例如 1、1,3、5）[5]: ")
+        raw = input(f"\n選擇要收取的 App（例如 1、1,3、{all_choice}）[{all_choice}]: ")
     except (EOFError, KeyboardInterrupt):
         print("\n非互動環境，請改用 run --apps all")
         return 1
@@ -581,7 +583,7 @@ def build_parser() -> argparse.ArgumentParser:
     wireless.add_argument("--port", type=int, default=5555)
     wireless.set_defaults(func=cmd_wireless)
 
-    doctor = sub.add_parser("doctor", help="檢查 ADB、裝置、OCR 與 4 個 App")
+    doctor = sub.add_parser("doctor", help="檢查 ADB、裝置、OCR 與各 App")
     add_common(doctor)
     doctor.set_defaults(func=cmd_doctor)
 

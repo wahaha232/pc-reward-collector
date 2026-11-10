@@ -14,8 +14,9 @@ class MenuChoiceTest(unittest.TestCase):
         self.assertEqual(parse_app_choice("1,3"), ["hahago", "ahealth"])
 
     def test_all_and_quit(self):
-        self.assertEqual(len(parse_app_choice("5")), 4)
-        self.assertEqual(len(parse_app_choice("all")), 4)
+        self.assertEqual(parse_app_choice("5"), ["linewalk"])
+        self.assertEqual(len(parse_app_choice("6")), 5)  # number after the last app = all
+        self.assertEqual(len(parse_app_choice("all")), 5)
         self.assertEqual(parse_app_choice("q"), [])
 
     def test_invalid_choice(self):

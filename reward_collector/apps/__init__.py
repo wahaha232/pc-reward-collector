@@ -4,6 +4,7 @@ from .ahealth import AHealthApp
 from .base import BaseApp
 from .bitwalk import BitWalkApp
 from .hahago import HahagoApp
+from .linewalk import LineWalkApp
 from .walkearn import WalkEarnApp
 
 APP_CLASSES: tuple[type[BaseApp], ...] = (
@@ -11,6 +12,7 @@ APP_CLASSES: tuple[type[BaseApp], ...] = (
     BitWalkApp,
     AHealthApp,
     WalkEarnApp,
+    LineWalkApp,
 )
 
 APP_ALIASES = {
@@ -23,6 +25,9 @@ APP_ALIASES = {
     "walkearn": "walkearn",
     "walk-earn": "walkearn",
     "walk": "walkearn",
+    "linewalk": "linewalk",
+    "line": "linewalk",
+    "散步趣": "linewalk",
     "all": "all",
 }
 
