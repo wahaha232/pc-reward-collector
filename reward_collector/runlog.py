@@ -71,3 +71,71 @@ class RunLog:
         path = self.root / "summary.json"
         self.write_json(path, payload)
         return path
+
+    # ------------------------------------------------------------ console.log
+
+    def start_console_log(self) -> Path:
+        """Copy everything printed (stdout + stderr) to <run>/console.log with a
+        time stamp per line, while it still shows in the console / window."""
+        import sys
+
+        path = self.root / "console.log"
+        self._console_file = path.open("a", encoding="utf-8")
+        self._saved_streams = (sys.stdout, sys.stderr)
+        sys.stdout = _TimestampTee(sys.stdout, self._console_file)
+        sys.stderr = _TimestampTee(sys.stderr, self._console_file)
+        return path
+
+    def stop_console_log(self) -> None:
+        import sys
+
+        saved = getattr(self, "_saved_streams", None)
+        if saved is None:
+            return
+        sys.stdout, sys.stderr = saved
+        self._saved_streams = None
+        try:
+            self._console_file.close()
+        except OSError:
+            pass
+
+
+class _TimestampTee:
+    """Writes to the original stream and to a log file, stamping each new line."""
+
+    def __init__(self, original, log_file):
+        self.original = original
+        self.log_file = log_file
+        self.encoding = getattr(original, "encoding", "utf-8") or "utf-8"
+        self.errors = getattr(original, "errors", "replace")
+        self._at_line_start = True
+
+    def write(self, text: str) -> int:
+        if self.original is not None:
+            try:
+                self.original.write(text)
+            except (OSError, ValueError, UnicodeError):
+                pass
+        try:
+            out = []
+            for chunk in text.splitlines(keepends=True):
+                if self._at_line_start and chunk.strip():
+                    out.append(datetime.now().strftime("%H:%M:%S "))
+                out.append(chunk)
+                self._at_line_start = chunk.endswith("\n")
+            self.log_file.write("".join(out))
+            self.log_file.flush()
+        except (OSError, ValueError):
+            pass
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in (self.original, self.log_file):
+            try:
+                if stream is not None:
+                    stream.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self) -> bool:
+        return False

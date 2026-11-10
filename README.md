@@ -306,14 +306,20 @@ WALK EARN 每頁籤 8 輪、HAHAGO/AHEALTH 3 輪（其他 App 同一按鈕最多
 每次執行會建立：
 
 ```
-pc-collector/runtime/<日期時間>/
+runtime/run_<日期時間>/
+  console.log      ← 畫面上顯示的執行過程（每行附時間），出錯時含完整錯誤訊息
   events.jsonl
   summary.json
-  hahago/*.png
-  hahago/*.ocr.json
+  linewalk/*.png
+  linewalk/*.ocr.json
   ...
 ```
 
+免安裝版的 `runtime\` 在解壓資料夾裡（和 `RewardCollector.exe` 同一層）。
+**回報測試結果時，把整個 `runtime\run_<日期時間>` 資料夾壓縮後傳回即可**；
+想保留每一張截圖，執行時勾選「保留所有截圖（不自動清理）」或加 `--keep-screenshots`。
+
+`console.log` 是 CMD／視窗看到的同一份文字。
 `events.jsonl` 記錄每一次啟動、切頁、點擊、偵測廣告與關閉結果。
 `*.png` 是當下截圖，方便回報或調整 OCR 關鍵字。OCR 前處理暫存檔為
 `*.ocr*.bmp`，會自動刪除。

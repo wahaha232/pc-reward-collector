@@ -248,6 +248,26 @@ def cmd_run(
     on_started(run_dir, device): called once the phone is connected.
     """
     logger = make_run_log(args, "run")
+    # Everything shown on screen is also kept in <run>/console.log, so a test run
+    # at home can be read back afterwards.
+    start_log = getattr(logger, "start_console_log", None)
+    log_path = start_log() if callable(start_log) else None
+    try:
+        if log_path is not None:
+            print(f"[紀錄] 執行過程同步寫入：{log_path}", flush=True)
+        return _cmd_run(args, logger, control, on_started)
+    except BaseException as exc:
+        if log_path is not None and not isinstance(exc, (KeyboardInterrupt, RunStopped)):
+            print(f"[錯誤] {exc!r}", file=sys.stderr, flush=True)
+            print(traceback.format_exc(), file=sys.stderr, flush=True)
+        raise
+    finally:
+        stop_log = getattr(logger, "stop_console_log", None)
+        if callable(stop_log):
+            stop_log()
+
+
+def _cmd_run(args, logger, control, on_started) -> int:
     adb, device = connect(args, logger)
     app_classes = resolve_apps(args.apps)
     results = []
