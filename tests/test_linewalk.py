@@ -467,3 +467,52 @@ class LotteryOptionTest(unittest.TestCase):
         self.assertFalse(LineLotteryApp.include_in_all)
         self.assertNotIn(LineLotteryApp, resolve_apps("all"))
         self.assertEqual(resolve_apps("lottery"), [LineLotteryApp])
+
+
+class LotteryTicketStopTest(unittest.TestCase):
+    """Normal draws continue until fewer than 5 tickets are left (badge 0)."""
+
+    def test_badges_are_read(self):
+        counts = make_app()._lottery_counts(fixture("line_lottery_all_three"))
+        self.assertEqual(counts, {"big": 47, "normal": 479})
+
+    def _sheet(self, normal_left, big=None):
+        lines = [
+            centered("抽 抽 樂", 609, 383, 200),
+            centered("抽 1 次", 901, 1243, 160),
+            centered("5 張", 935, 1193, 100),
+            centered(str(normal_left), 1079, 1140, 80),
+        ]
+        if big is not None:
+            lines += [centered("抽 1 次", 378, 1307, 160), centered(str(big), 555, 1176, 60)]
+        return snap(lines)
+
+    def test_stops_when_normal_badge_reaches_zero(self):
+        app = make_app()
+        left = {"n": 3}
+        result = fixture("line_lottery_result")
+
+        def tap(x, y):
+            if (x, y) == (901, 1243) and left["n"] > 0:
+                left["n"] -= 1
+
+        app.adb.tap.side_effect = tap
+        app.capture = lambda label: result if label.startswith("lottery_normal_") else self._sheet(left["n"])
+        app._open_lottery = lambda: self._sheet(left["n"])
+        result_obj = SimpleNamespace(tapped=[], rewards=0)
+        app._reward_done = lambda res, kind: setattr(res, "rewards", res.rewards + 1)
+        times = iter(range(0, 100000, 30))
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None), patch(
+            "reward_collector.apps.linewalk.time.monotonic", lambda: next(times)
+        ):
+            app._collect_lottery(result_obj)
+        self.assertEqual(result_obj.tapped, ["抽抽樂:normal"] * 3)  # 3 draws, then badge 0 -> stop
+        self.assertEqual(result_obj.rewards, 3)
+        done = [c for c in app.logger.event.call_args_list if c.args[0] == "lottery_done"]
+        self.assertEqual(done[0].kwargs["reason"], "一般抽獎券不足 5 張")
+
+    def test_big_with_zero_badge_is_skipped(self):
+        app = make_app()
+        buttons_snapshot = self._sheet(10, big=0)
+        counts = app._lottery_counts(buttons_snapshot)
+        self.assertEqual(counts, {"big": 0, "normal": 10})

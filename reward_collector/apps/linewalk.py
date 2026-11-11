@@ -325,6 +325,27 @@ class LineWalkApp(BaseApp):
             buttons.setdefault(key, Target(line.text, line.bounds, 100, f"lottery_{key}"))
         return buttons
 
+    def _lottery_counts(self, snapshot: Snapshot) -> dict[str, int]:
+        """Remaining draws shown as a red badge to the upper right of each ticket
+        button (11-11: BIG "47", normal "479"). The normal count is tickets ÷ 5, so
+        0 means fewer than 5 tickets are left. Missing / unreadable badges are left out."""
+        buttons = self._lottery_buttons(snapshot) or {}
+        counts: dict[str, int] = {}
+        for kind in ("big", "normal"):
+            button = buttons.get(kind)
+            if button is None:
+                continue
+            bx, by = button.center
+            for line in snapshot.ocr.lines:
+                value = normalize_loose(line.text)
+                if not value.isdigit():
+                    continue
+                lx, ly = line.center
+                if by - 220 <= ly <= by - 40 and bx + 60 <= lx <= bx + 320:
+                    counts[kind] = int(value)
+                    break
+        return counts
+
     def _lottery_result_close(self, snapshot: Snapshot) -> Target | None:
         if not any("中獎" in normalize_loose(line.text) for line in snapshot.ocr.lines):
             return None
@@ -416,12 +437,22 @@ class LineWalkApp(BaseApp):
         while draws < self.lottery_max_draws:
             self.control.checkpoint()
             buttons = self._lottery_buttons(snapshot) or {}
+            counts = self._lottery_counts(snapshot)
+            for used_up in [k for k, n in counts.items() if n <= 0]:
+                buttons.pop(used_up, None)
             kind = next(
                 (k for k in self.lottery_order if k in buttons and failures[k] < self.lottery_failures_allowed),
                 None,
             )
             if kind is None:
+                # BIG and the free draw are gone (used up / cooling down), and the
+                # normal draw has no tickets left (badge 0 = fewer than 5 tickets).
+                reason = "一般抽獎券不足 5 張" if counts.get("normal") == 0 else "沒有可抽的選項"
+                self.logger.console(f"[{self.name}] {reason}，抽抽樂結束（共抽 {draws} 次）")
+                self.logger.event("lottery_done", app=self.key, reason=reason, draws=draws, counts=counts)
                 break
+            if kind == "normal" and "normal" in counts:
+                self.control.set_status(f"{self.name}：一般抽獎剩 {counts['normal']} 次")
             target = buttons[kind]
             names = {"free": "免費抽", "big": "BIG 抽抽樂", "normal": "一般抽抽樂"}
             self.logger.console(f"[{self.name}] {names[kind]}：{target.text!r} @ {target.center}")
