@@ -296,9 +296,6 @@ class LineWalkApp(BaseApp):
     # The free draw first shows "載入中…" and a full-screen in-house ad whose
     # round ✕ (top right) appears after a countdown.
 
-    # 抽抽樂 is special (tickets, its own ads), so it is not part of the normal
-    # collection: off unless asked for (--line-lottery / window checkbox).
-    lottery_enabled = False
     lottery_order = ("free", "big", "normal")
     lottery_max_draws = 600  # safety cap; the app's own counts stop it first
     # A draw can be followed by a full-screen ad before its result shows; that ad
@@ -457,8 +454,6 @@ class LineWalkApp(BaseApp):
     def _collect_tabs(self, result, dry_run: bool, max_rewards: int | None) -> None:
         self._result = result  # popups such as 突擊挑戰 are counted from helpers
         super()._collect_tabs(result, dry_run, max_rewards)
-        if self.lottery_enabled and not dry_run and result.launched:
-            self._collect_lottery(result)
 
     # ------------------------------------------------------------ leftovers
 
@@ -609,3 +604,26 @@ class LineWalkApp(BaseApp):
         self.adb.swipe(width // 2, int(height * 0.62), width // 2, int(height * 0.55), 300)
         time.sleep(1.2)
         return True
+
+
+class LineLotteryApp(LineWalkApp):
+    """LINE 散步趣［抽抽樂］as its own option (user request, 2026-11-11).
+
+    抽抽樂 is special (it spends tickets and plays its own ads), so it is not
+    part of the normal collection and not included in "全部"; pick it on its own.
+    Only the lottery runs here: 免費抽 → BIG → 一般.
+    """
+
+    key = "linelottery"
+    name = "LINE 散步趣［抽抽樂］"
+    include_in_all = False
+
+    def _collect_tabs(self, result, dry_run: bool, max_rewards: int | None) -> None:
+        self._result = result
+        if not self.launch():
+            result.errors.append("app did not reach the foreground")
+            return
+        result.launched = True
+        self.ensure_ready()
+        if not dry_run:
+            self._collect_lottery(result)

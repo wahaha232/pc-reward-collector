@@ -15,7 +15,9 @@ class MenuChoiceTest(unittest.TestCase):
 
     def test_all_and_quit(self):
         self.assertEqual(parse_app_choice("5"), ["linewalk"])
-        self.assertEqual(len(parse_app_choice("6")), 5)  # number after the last app = all
+        self.assertEqual(parse_app_choice("6"), ["linelottery"])
+        self.assertEqual(len(parse_app_choice("7")), 5)  # number after the last app = all (no 抽抽樂)
+        self.assertNotIn("linelottery", parse_app_choice("all"))
         self.assertEqual(len(parse_app_choice("all")), 5)
         self.assertEqual(parse_app_choice("q"), [])
 

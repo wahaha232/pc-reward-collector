@@ -41,6 +41,7 @@ class ProfilesTest(unittest.TestCase):
                 "ahealth": "com.tracerofficial",
                 "walkearn": "com.walkearn.stepscash",
                 "linewalk": "com.linecorp.LGWKTW",
+                "linelottery": "com.linecorp.LGWKTW",
             },
         )
 
@@ -48,6 +49,8 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual([app.key for app in resolve_apps("hahago,walk-earn")], ["hahago", "walkearn"])
         self.assertEqual([app.key for app in resolve_apps("line")], ["linewalk"])
         self.assertEqual(len(resolve_apps("all")), 5)
+        self.assertNotIn("linelottery", [app.key for app in resolve_apps("all")])
+        self.assertEqual([app.key for app in resolve_apps("抽抽樂")], ["linelottery"])
         with self.assertRaises(ValueError):
             resolve_apps("unknown")
 

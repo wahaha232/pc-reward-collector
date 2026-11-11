@@ -421,36 +421,36 @@ class Run123159Test(unittest.TestCase):
         self.assertLess(abs(targets[0].center[1] - 510), 25)
 
 
-class LotteryOptInTest(unittest.TestCase):
-    """抽抽樂 is excluded from the normal collection (user request, 2026-11-11)."""
+class LotteryOptionTest(unittest.TestCase):
+    """LINE 散步趣［抽抽樂］is its own option, not part of the normal collection."""
 
-    def _app(self, enabled):
+    def test_linewalk_never_draws(self):
         app = make_app()
-        app.lottery_enabled = enabled
         app._collect_lottery = MagicMock()
-        return app
-
-    def test_off_by_default(self):
-        self.assertFalse(LineWalkApp.lottery_enabled)
-
-    def test_tabs_only_when_disabled(self):
-        app = self._app(False)
         with patch("reward_collector.apps.base.BaseApp._collect_tabs"):
             app._collect_tabs(SimpleNamespace(launched=True), False, None)
         app._collect_lottery.assert_not_called()
 
-    def test_lottery_runs_when_enabled(self):
-        app = self._app(True)
-        with patch("reward_collector.apps.base.BaseApp._collect_tabs"):
-            app._collect_tabs(SimpleNamespace(launched=True), False, None)
-        app._collect_lottery.assert_called_once()
+    def test_lottery_option_only_draws(self):
+        from reward_collector.apps.linewalk import LineLotteryApp
 
-    def test_window_and_cli_option(self):
-        from reward_collector import gui
-        from reward_collector.cli import build_parser
+        app = LineLotteryApp.__new__(LineLotteryApp)
+        app.logger = SimpleNamespace(event=MagicMock(), console=lambda *a, **k: None)
+        app.launch = lambda: True
+        app.ensure_ready = MagicMock()
+        app._collect_lottery = MagicMock()
+        tabs = MagicMock()
+        app.open_tab = tabs
+        result = SimpleNamespace(launched=False, errors=[])
+        app._collect_tabs(result, False, None)
+        app._collect_lottery.assert_called_once_with(result)
+        tabs.assert_not_called()
+        self.assertTrue(result.launched)
 
-        self.assertFalse(gui.build_run_args(["linewalk"], None).line_lottery)
-        self.assertTrue(gui.build_run_args(["linewalk"], None, line_lottery=True).line_lottery)
-        args = build_parser().parse_args(["run", "--apps", "linewalk", "--line-lottery"])
-        self.assertTrue(args.line_lottery)
-        self.assertFalse(build_parser().parse_args(["run", "--apps", "linewalk"]).line_lottery)
+    def test_not_in_all(self):
+        from reward_collector.apps import resolve_apps
+        from reward_collector.apps.linewalk import LineLotteryApp
+
+        self.assertFalse(LineLotteryApp.include_in_all)
+        self.assertNotIn(LineLotteryApp, resolve_apps("all"))
+        self.assertEqual(resolve_apps("lottery"), [LineLotteryApp])

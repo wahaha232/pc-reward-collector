@@ -4,7 +4,7 @@
 操作手機。它不是 Android APK，也不會安裝任何東西到手機；流程是
 「截圖 → OCR/UI 節點辨識 → ADB 點擊 → 關閉廣告」。
 
-目前支援 5 個 App：
+目前支援 5 個 App，另有 1 個獨立選項：（LINE 散步趣［抽抽樂］）
 
 | App | Package | 目前定位方式 |
 | --- | --- | --- |
@@ -13,8 +13,10 @@
 | AHEALTH | `com.tracerofficial` | Windows OCR |
 | WALK EARN | `com.walkearn.stepscash` | Windows OCR |
 | LINE 散步趣 | `com.linecorp.LGWKTW` | Windows OCR |
+| LINE 散步趣［抽抽樂］（獨立選項，不含在「全部」） | `com.linecorp.LGWKTW` | Windows OCR |
 
-CMD 選單的「全部」是最後一個 App 之後的那個數字（目前是 `6`）。
+CMD 選單：`5` 是 LINE 散步趣、`6` 是 LINE 散步趣［抽抽樂］，「全部」是 `7`（不含抽抽樂）。
+命令列用 `--apps linelottery`（或 `抽抽樂`）單獨抽獎；`--apps all` 不含抽抽樂。
 
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
@@ -267,10 +269,9 @@ WALK EARN 每頁籤 8 輪、HAHAGO/AHEALTH 3 輪（其他 App 同一按鈕最多
 - 按下後會跳出選項：**先選「紅利」（看廣告，例如 60 金幣）**；紅利不能用時改選普通獎勵
   （例如 15 金幣）；連續 2 次紅利失敗就改成直接收普通獎勵。灰色的「跳過廣告」不會點。
 - 「時間」頁的選項只有一個「▶ 8 獲得」：點完會檢查是否開始播廣告，有就照廣告流程處理。
-- **抽抽樂預設不抽**（比較特殊，不算一般獎勵）。要抽時，視窗版勾選「LINE 散步趣也抽抽樂」，
-  或命令列加 `--line-lottery`（例：`run.bat run --apps linewalk --line-lottery`）；
-  CMD 選單（雙擊 run.bat）不會抽。
-- 開啟抽抽樂時，三個頁籤收完後進入**抽抽樂**，依序：「▶ 免費抽1次」（看廣告，約每小時恢復一次）→
+- 「LINE 散步趣」只收三個頁籤，**不抽抽樂**。
+- **抽抽樂是獨立選項「LINE 散步趣［抽抽樂］」**（比較特殊，不算一般獎勵，也不在「全部」裡）：
+  視窗版勾選它、CMD 選單選 `6`，或 `run.bat run --apps linelottery`。開啟後直接進**抽抽樂**，依序：「▶ 免費抽1次」（看廣告，約每小時恢復一次）→
   BIG 抽抽樂「▶ 50張 抽1次」（看廣告＋50 張票）→ 一般「5張 抽1次」，直到次數或票券用完、
   或連續 2 次抽不出結果。開獎動畫會按 SKIP；開獎畫面只按「關閉」，不按「▶ x1 獲得」
   與「分享給好友」。每抽一次算 1 個獎勵。

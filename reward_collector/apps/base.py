@@ -149,6 +149,7 @@ class BaseApp:
     )
     max_rewards = 5
     max_repeat_per_target = 2
+    include_in_all = True  # part of "全部" / --apps all
     max_next_ads = 8
     BASE_WIDTH = 1220
     BASE_HEIGHT = 2712

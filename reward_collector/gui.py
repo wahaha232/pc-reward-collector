@@ -67,7 +67,6 @@ def build_run_args(
     stop_after: int | None,
     connection: str = "auto",
     keep_screenshots: bool = False,
-    line_lottery: bool = False,
 ) -> argparse.Namespace:
     if not apps:
         raise ValueError("請至少勾選一個 App")
@@ -86,7 +85,6 @@ def build_run_args(
         no_window=True,
         stop_after=stop_after,
         keep_screenshots=keep_screenshots,
-        line_lottery=line_lottery,
     )
 
 
@@ -184,10 +182,6 @@ class RewardGui:
         self.count_box = ttk.Spinbox(count_row, from_=1, to=MAX_REWARD_COUNT, textvariable=self.count_var, width=6)
         self.count_box.pack(side="left")
         ttk.Label(count_row, text="個就停").pack(side="left", padx=4)
-        self.lottery_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            count_row, text="LINE 散步趣也抽抽樂", variable=self.lottery_var
-        ).pack(side="left", padx=(16, 0))
         self.keep_shots_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             apps_row,
@@ -299,7 +293,6 @@ class RewardGui:
                 self.selected_count(),
                 self.connection_var.get(),
                 keep_screenshots=self.keep_shots_var.get(),
-                line_lottery=self.lottery_var.get(),
             )
         except ValueError as exc:
             messagebox.showwarning("設定有誤", str(exc), parent=self.root)

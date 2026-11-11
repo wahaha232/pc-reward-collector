@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .adb import Adb, AdbError, connection_kind, find_adb
-from .apps import APP_ALIASES, all_apps, resolve_apps
+from .apps import APP_ALIASES, all_apps, default_apps, resolve_apps
 from .apps.base import BaseApp
 from .control import Control, RunStopped
 from .notify import notify
@@ -315,8 +315,6 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 control.checkpoint()
                 app = app_cls(adb, logger, control)
                 app.keep_screenshots = bool(getattr(args, "keep_screenshots", False))
-                if hasattr(app, "lottery_enabled"):
-                    app.lottery_enabled = bool(getattr(args, "line_lottery", False))
                 result = app.collect(
                     dry_run=args.dry_run, max_rewards=args.max_rewards, stop_after=remaining
                 )
@@ -441,13 +439,13 @@ def parse_app_choice(raw: str) -> list[str]:
         return []
     all_choice = str(len(apps) + 1)  # the number after the last app means "all"
     if not value or value in ("a", "all", all_choice):
-        return [app.key for app in apps]
+        return [app.key for app in default_apps()]
     selected: list[str] = []
     for token in re.split(r"[\s,;]+", value):
         if not token:
             continue
         if token in ("a", "all", all_choice):
-            return [app.key for app in apps]
+            return [app.key for app in default_apps()]
         if token.isdigit():
             index = int(token)
             if 1 <= index <= len(apps):
@@ -471,7 +469,7 @@ def interactive_menu() -> int:
     for index, app in enumerate(apps, 1):
         print(f"  {index}. {app.name:<10} {app.package}")
     all_choice = len(apps) + 1
-    print(f"  {all_choice}. 全部（{len(apps)} 個 App）")
+    print(f"  {all_choice}. 全部（{len(default_apps())} 個 App，不含抽抽樂）")
     print("  q. 離開")
     try:
         raw = input(f"\n選擇要收取的 App（例如 1、1,3、{all_choice}）[{all_choice}]: ")
@@ -512,7 +510,6 @@ def interactive_menu() -> int:
         no_controls=False,
         no_window=False,
         keep_screenshots=False,
-        line_lottery=False,
         stop_after=stop_after,
     )
     return cmd_run(args)
@@ -633,11 +630,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="完全不提供暫停／繼續／停止（鍵盤、控制視窗、PAUSE/STOP 檔都關閉）",
     )
     run.add_argument("--no-window", action="store_true", help="不顯示「獎勵收取控制」視窗（鍵盤與控制檔仍可用）")
-    run.add_argument(
-        "--line-lottery",
-        action="store_true",
-        help="LINE 散步趣：收完一般獎勵後也抽抽樂（免費抽 → BIG → 一般；預設不抽）",
-    )
     run.add_argument(
         "--keep-screenshots",
         action="store_true",
