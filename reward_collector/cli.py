@@ -315,6 +315,8 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 control.checkpoint()
                 app = app_cls(adb, logger, control)
                 app.keep_screenshots = bool(getattr(args, "keep_screenshots", False))
+                if hasattr(app, "lottery_enabled"):
+                    app.lottery_enabled = bool(getattr(args, "line_lottery", False))
                 result = app.collect(
                     dry_run=args.dry_run, max_rewards=args.max_rewards, stop_after=remaining
                 )
@@ -510,6 +512,7 @@ def interactive_menu() -> int:
         no_controls=False,
         no_window=False,
         keep_screenshots=False,
+        line_lottery=False,
         stop_after=stop_after,
     )
     return cmd_run(args)
@@ -630,6 +633,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="完全不提供暫停／繼續／停止（鍵盤、控制視窗、PAUSE/STOP 檔都關閉）",
     )
     run.add_argument("--no-window", action="store_true", help="不顯示「獎勵收取控制」視窗（鍵盤與控制檔仍可用）")
+    run.add_argument(
+        "--line-lottery",
+        action="store_true",
+        help="LINE 散步趣：收完一般獎勵後也抽抽樂（免費抽 → BIG → 一般；預設不抽）",
+    )
     run.add_argument(
         "--keep-screenshots",
         action="store_true",

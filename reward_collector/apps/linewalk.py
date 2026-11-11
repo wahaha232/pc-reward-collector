@@ -296,7 +296,9 @@ class LineWalkApp(BaseApp):
     # The free draw first shows "載入中…" and a full-screen in-house ad whose
     # round ✕ (top right) appears after a countdown.
 
-    lottery_enabled = True
+    # 抽抽樂 is special (tickets, its own ads), so it is not part of the normal
+    # collection: off unless asked for (--line-lottery / window checkbox).
+    lottery_enabled = False
     lottery_order = ("free", "big", "normal")
     lottery_max_draws = 600  # safety cap; the app's own counts stop it first
     # A draw can be followed by a full-screen ad before its result shows; that ad
