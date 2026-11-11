@@ -384,3 +384,38 @@ class Run111317Test(unittest.TestCase):
             for i in range(10):
                 app._after_load_failure(str(i))
         self.assertEqual(app.adb.restart_app.call_count, app.max_restarts)
+
+
+class Run123159Test(unittest.TestCase):
+    """run_20261111_123159: late ads counted without a reward, the deep-breath
+    challenge never showed FINISH, a card ad's ⓧ sat at (86, 510)."""
+
+    def test_late_ad_without_reward_is_not_counted(self):
+        app = make_app()
+        app.capture = lambda label: snap(HOME)
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None):
+            self.assertFalse(app._late_ad_rewarded("ad_ended", snap(HOME), "late"))
+
+    def test_late_ad_with_reward_dialog_is_counted(self):
+        app = make_app()
+        app.capture = lambda label: fixture("line_coin_dialog")
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None):
+            self.assertTrue(app._late_ad_rewarded("ad_ended", snap(HOME), "late"))
+
+    def test_deep_breath_challenge_claims_after_it_ends(self):
+        app = make_app()
+        app.capture = lambda label: fixture("line_challenge_breath_done")
+        app.after_reward = MagicMock(return_value="confirmed")
+        app._result = SimpleNamespace(rewards=0, ads_closed=0, tapped=[])
+        app._reward_done = lambda res, kind: setattr(res, "rewards", res.rewards + 1)
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None):
+            self.assertTrue(app._handle_challenge(fixture("line_challenge_breath")))
+        self.assertEqual(app._result.rewards, 1)
+
+    def test_card_ad_x_is_found(self):
+        app = make_app()
+        targets = [t for t in app._find_close_targets(fixture("line_card_ad_x", "com.google.android.gms.ads.AdActivity"))
+                   if t.source in ("corner_close", "image_x")]
+        self.assertTrue(targets)
+        self.assertLess(abs(targets[0].center[0] - 86), 25)
+        self.assertLess(abs(targets[0].center[1] - 510), 25)

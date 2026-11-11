@@ -59,10 +59,12 @@ def corner_regions(width: int, height: int) -> list[tuple[int, int, int, int]]:
     The status bar (top ~3.5% in portrait) is excluded on the right: its icons
     produce false matches there. The left box starts at the very top: full-screen
     ads put their ⓧ at (37, 37), inside the status-bar band (run_20261111_111317).
+    Boxes reach 22% down: a card-style interstitial had its ⓧ at (86, 510)
+    (run_20261111_123159).
     """
     portrait = height >= width
     top = int(height * (0.035 if portrait else 0.0))
-    bottom = int(height * (0.15 if portrait else 0.25))
+    bottom = int(height * (0.22 if portrait else 0.25))
     side = int(width * 0.40)
     return [(width - side, top, width, bottom), (0, 0, side, bottom)]
 

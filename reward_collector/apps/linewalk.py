@@ -156,6 +156,21 @@ class LineWalkApp(BaseApp):
             time.sleep(2.0)
         return False
 
+    def _late_ad_rewarded(self, outcome: str, before: Snapshot, label: str) -> bool:
+        """Late-starting ads go through the base class; count them only with the
+        reward dialog / coin increase (run_20261111_123159 counted 2 that paid nothing)."""
+        if outcome not in ("ad_closed", "ad_ended"):
+            if outcome == "ad_timeout":
+                self._after_load_failure(label)
+            return False
+        if self._confirm_reward_dialog(label, self._coin_balance(before)):
+            self._load_failures = 0
+            return True
+        self.logger.console(f"[{self.name}] 廣告結束但沒有看到獲得獎勵畫面，不計入")
+        self.logger.event("ad_reward_not_seen", app=self.key, outcome=outcome, late=True)
+        self._after_load_failure(label)
+        return False
+
     def after_reward(self, before: Snapshot, label: str, expect_ad: bool = False) -> str:
         before_coins = self._coin_balance(before)
         outcome = self._after_reward_choice(before, label, expect_ad)
@@ -284,7 +299,9 @@ class LineWalkApp(BaseApp):
     lottery_enabled = True
     lottery_order = ("free", "big", "normal")
     lottery_max_draws = 600  # safety cap; the app's own counts stop it first
-    lottery_result_timeout = 150.0
+    # A draw can be followed by a full-screen ad before its result shows; that ad
+    # alone took ~150 s in run_20261111_123159 and the result arrived too late.
+    lottery_result_timeout = 240.0
     lottery_failures_allowed = 2
 
     def _lottery_buttons(self, snapshot: Snapshot) -> dict[str, Target] | None:
@@ -331,6 +348,13 @@ class LineWalkApp(BaseApp):
         self.adb.tap(x, max(0, y - 70))
         time.sleep(2.0)
         snapshot = self.capture("lottery_open")
+        for retry in range(2):
+            if self._lottery_buttons(snapshot) is not None:
+                return snapshot
+            # A message notification at the top can hide the "抽抽樂" title
+            # (run_20261111_130140); it goes away by itself after a few seconds.
+            time.sleep(3.0)
+            snapshot = self.capture(f"lottery_open_retry{retry + 1}")
         return snapshot if self._lottery_buttons(snapshot) is not None else None
 
     def _wait_lottery_result(self, label: str) -> Snapshot | None:
@@ -467,7 +491,10 @@ class LineWalkApp(BaseApp):
         width, height = self._dims(snapshot)
         deadline = time.monotonic() + self.challenge_timeout
         while True:
-            finished = "finish" in normalize_loose(snapshot.ocr.text)
+            # "FINISH!" (stand-up variant) or "…下次再挑戰看看吧" (10-second deep-breath
+            # variant, run_20261111_123159, which never shows FINISH).
+            text = normalize_loose(snapshot.ocr.text)
+            finished = "finish" in text or "下次再" in text
             button = next(
                 (l for l in snapshot.ocr.lines
                  if "獲得金幣" in normalize_loose(l.text) and l.center[1] > height * 0.6),

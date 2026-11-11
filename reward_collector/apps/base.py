@@ -526,6 +526,11 @@ class BaseApp:
         """App-specific last check on a reward candidate (default: allowed)."""
         return True
 
+    def _late_ad_rewarded(self, outcome: str, before: Snapshot, label: str) -> bool:
+        """Whether a late-starting ad really paid (default: it ended normally).
+        Apps that can verify the reward (LINE 散步趣) override this."""
+        return outcome in ("ad_closed", "ad_ended")
+
     def _reward_done(self, result: CollectResult, kind: str) -> None:
         """Count one collected reward (a finished ad or a confirmed reward dialog)."""
         result.rewards += 1
@@ -672,10 +677,11 @@ class BaseApp:
                     if late_ad or (expect_ad and not self._has_app_chrome(recheck)):
                         self.logger.event("ad_detected_late", app=self.key, foreground=recheck.foreground.component)
                         late_outcome = self.handle_ad(assume_ad=not late_ad)
+                        rewarded = self._late_ad_rewarded(late_outcome, snapshot, f"late_{tab or 'home'}_{index}")
                         if late_outcome in ("ad_closed", "ad_ended"):
                             result.ads_closed += 1
                         self._after_ad_cleanup()
-                        if late_outcome in ("ad_closed", "ad_ended"):
+                        if rewarded:
                             self._reward_done(result, "ad")
                         continue
                     if not self._still_offered(candidate, recheck):
@@ -861,6 +867,8 @@ class BaseApp:
                 best = target
         return best
 
+    corner_safe_band = 0.15
+
     def _find_close_targets(self, snapshot: Snapshot) -> list[Target]:
         width, height = self._dims(snapshot)
         size = (width, height)
@@ -937,6 +945,14 @@ class BaseApp:
                     source="image_x",
                 )
             )
+        # Image matches in the 15%-22% band are trusted only on full-screen ads:
+        # with the app's own bottom bar visible that band holds app artwork (LINE
+        # 散步趣 trains/buildings, BITWALK's coupang banner matched there).
+        if self._has_app_chrome(snapshot):
+            targets = [
+                t for t in targets
+                if t.source not in ("corner_close", "image_x") or t.center[1] <= height * self.corner_safe_band
+            ]
         # Keep the highest-confidence close control per area.
         result: list[Target] = []
         for target in sorted(targets, key=lambda item: item.score, reverse=True):
