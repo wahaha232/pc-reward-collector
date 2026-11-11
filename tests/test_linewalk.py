@@ -298,26 +298,37 @@ class TabSwitchTest(unittest.TestCase):
 
 
 class LotteryFlowTest(unittest.TestCase):
-    def test_free_then_normal_until_nothing_left(self):
+    def test_order_big_then_free_then_normal(self):
+        """User order (2026-11-11): 1) BIG 50張 2) 免費抽 3) 一般 5張."""
         app = make_app()
-        sheet, cooldown, result = (fixture(n) for n in ("line_lottery_sheet", "line_lottery_cooldown", "line_lottery_result"))
-        # free draw -> result -> sheet on cooldown; BIG fails twice; normal x2 -> results
-        frames = [result, cooldown]  # free draw -> result, then the sheet on cooldown
-        script = iter(frames)
-        normal_draws = {"n": 0}
+        all_three, no_free, result = (
+            fixture(n) for n in ("line_lottery_all_three", "line_lottery_cooldown", "line_lottery_result")
+        )
+        left = {"big": 2, "free": 1, "normal": 2}
+        coords = {(378, 1307): "big", (923, 1398): "free", (901, 1243): "normal"}
+        pending = {"ok": False}
+
+        def tap(x, y):
+            kind = coords.get((x, y))
+            if kind is None:
+                return
+            pending["ok"] = left[kind] > 0
+            if pending["ok"]:
+                left[kind] -= 1
+
+        def sheet():
+            if left["normal"] == 0:
+                return snap(HOME)  # lottery finished: sheet gone, stop
+            return all_three if left["free"] else no_free
 
         def capture(label):
-            if label.startswith("lottery_big"):
-                return cooldown  # back on the sheet, no result
-            if label.startswith("lottery_normal"):
-                normal_draws["n"] += 1
-                return result
-            if label == "lottery_sheet" and normal_draws["n"] >= 2:
-                return fixture("line_lottery_result")  # app closed: stop
-            return next(script, cooldown)
+            if label.startswith(("lottery_big_", "lottery_free_", "lottery_normal_")):
+                return result if pending["ok"] else sheet()
+            return sheet()
 
+        app.adb.tap.side_effect = tap
         app.capture = capture
-        app._open_lottery = lambda: sheet if not hasattr(app, "_opened") and not setattr(app, "_opened", 1) else None
+        app._open_lottery = lambda: sheet() if app._lottery_buttons(sheet()) else None
         times = iter(range(0, 100000, 30))
         result_obj = SimpleNamespace(tapped=[], rewards=0)
         app._reward_done = lambda res, kind: setattr(res, "rewards", res.rewards + 1)
@@ -326,16 +337,18 @@ class LotteryFlowTest(unittest.TestCase):
         ):
             app._collect_lottery(result_obj)
         kinds = [t.split(":")[1] for t in result_obj.tapped]
-        self.assertEqual(kinds[0], "free")
-        self.assertEqual(kinds.count("big"), 2)  # tried twice, then given up
-        self.assertEqual(kinds.count("normal"), 2)
-        self.assertEqual(result_obj.rewards, 3)  # free + 2 normal; failed BIG draws are not rewards
-        self.assertIn((610, 2077), [c.args for c in app.adb.tap.call_args_list])  # 關閉
-        self.assertNotIn((639, 1770), [c.args for c in app.adb.tap.call_args_list])  # ▶ x1 獲得
+        # BIG twice, then BIG is used up (2 failed tries), then the free draw, then normal.
+        self.assertEqual(kinds[:2], ["big", "big"])
+        self.assertLess(kinds.index("free"), kinds.index("normal"))
+        self.assertEqual([k for k in kinds if k != "big"], ["free", "normal", "normal"])
+        self.assertEqual(result_obj.rewards, 5)  # 2 BIG + 1 free + 2 normal
+        taps = [c.args for c in app.adb.tap.call_args_list]
+        self.assertIn((610, 2077), taps)  # 關閉 on each result
+        self.assertNotIn((639, 1770), taps)  # never "▶ x1 獲得"
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_sheet_with_all_three(self):
+        buttons = make_app()._lottery_buttons(fixture("line_lottery_all_three"))
+        self.assertEqual(set(buttons), {"big", "free", "normal"})
 
 
 class Run111317Test(unittest.TestCase):

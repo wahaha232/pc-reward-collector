@@ -296,7 +296,9 @@ class LineWalkApp(BaseApp):
     # The free draw first shows "載入中…" and a full-screen in-house ad whose
     # round ✕ (top right) appears after a countdown.
 
-    lottery_order = ("free", "big", "normal")
+    # User-set priority (2026-11-11): 1) BIG 50張 (time-limited) 2) 免費抽 3) 一般 5張.
+    # Each draw picks the first one that is currently on the sheet.
+    lottery_order = ("big", "free", "normal")
     lottery_max_draws = 600  # safety cap; the app's own counts stop it first
     # A draw can be followed by a full-screen ad before its result shows; that ad
     # alone took ~150 s in run_20261111_123159 and the result arrived too late.
@@ -408,7 +410,7 @@ class LineWalkApp(BaseApp):
         if snapshot is None:
             self.logger.console(f"[{self.name}] 找不到抽抽樂，略過抽獎")
             return
-        self.logger.console(f"[{self.name}] 開始抽抽樂（免費 → BIG → 一般）")
+        self.logger.console(f"[{self.name}] 開始抽抽樂（BIG 50張 → 免費抽 → 一般 5張）")
         failures = {kind: 0 for kind in self.lottery_order}
         draws = 0
         while draws < self.lottery_max_draws:
@@ -611,7 +613,7 @@ class LineLotteryApp(LineWalkApp):
 
     抽抽樂 is special (it spends tickets and plays its own ads), so it is not
     part of the normal collection and not included in "全部"; pick it on its own.
-    Only the lottery runs here: 免費抽 → BIG → 一般.
+    Only the lottery runs here: BIG 50張 → 免費抽 → 一般 5張.
     """
 
     key = "linelottery"
