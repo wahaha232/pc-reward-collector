@@ -4,6 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from ..adb import AdbError
 from ..ocr import OcrLine
 from ..screen import Snapshot, Target
 from ..ui import normalize_loose
@@ -160,13 +161,48 @@ class LineWalkApp(BaseApp):
         outcome = self._after_reward_choice(before, label, expect_ad)
         if outcome in ("ad_closed", "ad_ended", "confirmed"):
             if self._confirm_reward_dialog(label, before_coins) or outcome == "confirmed":
+                self._load_failures = 0
                 return outcome
             # 載入中… then nothing (no ad loaded / nothing left): run_20261110_140932
             # counted 3 such "ads" while the coins stayed at 680.
             self.logger.console(f"[{self.name}] 廣告結束但沒有看到獲得獎勵畫面，不計入")
             self.logger.event("ad_reward_not_seen", app=self.key, outcome=outcome)
+            self._after_load_failure(label)
             return "info_dialog"
+        if outcome == "ad_timeout":
+            self._after_load_failure(label)
         return outcome
+
+    # The app's own hint on a stuck "載入中…" is to restart it; after this many
+    # failed ads in a row it is restarted (force-stop of LINE 散步趣 only).
+    restart_after_failures = 2
+    max_restarts = 2
+
+    def _after_load_failure(self, label: str) -> None:
+        snapshot = self.capture(f"{label}_load_fail")
+        cancel = next((l for l in snapshot.ocr.lines if normalize_loose(l.text) == "取消"), None)
+        if "載入中" in normalize_loose(snapshot.ocr.text) and cancel is not None:
+            self.logger.event("loading_cancel", app=self.key)
+            self.adb.tap(*cancel.center)
+            time.sleep(1.5)
+        self._load_failures = getattr(self, "_load_failures", 0) + 1
+        restarts = getattr(self, "_restarts", 0)
+        if self._load_failures < self.restart_after_failures or restarts >= self.max_restarts:
+            return
+        self._restarts = restarts + 1
+        self._load_failures = 0
+        self.logger.console(f"[{self.name}] 廣告連續載入失敗，重新啟動 App（第 {self._restarts} 次）")
+        self.logger.event("app_restart", app=self.key, count=self._restarts)
+        try:
+            self.adb.restart_app(self.package)
+            self.adb.wait_for_package(self.package, timeout=self.launch_wait + 6)
+            time.sleep(self.launch_wait)
+            self.ensure_ready()
+            tab = getattr(self, "_current_tab", None)
+            if tab:
+                self.open_tab(tab)
+        except AdbError as exc:
+            self.logger.event("app_restart_error", app=self.key, error=str(exc))
 
     choice_ad_start_timeout = 20.0
 
@@ -500,6 +536,7 @@ class LineWalkApp(BaseApp):
         super().ensure_ready()
 
     def open_tab(self, tab: str) -> bool:
+        self._current_tab = tab
         snapshot = self.capture(f"tab_{tab}_overlay")
         if self._clear_overlays(snapshot):
             self.logger.event("overlay_closed_before_tab", app=self.key, tab=tab)

@@ -56,13 +56,15 @@ def _load_template(name: str):
 def corner_regions(width: int, height: int) -> list[tuple[int, int, int, int]]:
     """Top-right and top-left boxes (x1, y1, x2, y2) where ad SDKs put skip/close.
 
-    The status bar (top ~3.5% in portrait) is excluded: its icons produce false matches.
+    The status bar (top ~3.5% in portrait) is excluded on the right: its icons
+    produce false matches there. The left box starts at the very top: full-screen
+    ads put their ⓧ at (37, 37), inside the status-bar band (run_20261111_111317).
     """
     portrait = height >= width
     top = int(height * (0.035 if portrait else 0.0))
     bottom = int(height * (0.15 if portrait else 0.25))
     side = int(width * 0.40)
-    return [(width - side, top, width, bottom), (0, top, side, bottom)]
+    return [(width - side, top, width, bottom), (0, 0, side, bottom)]
 
 
 def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -> list[CornerButton]:

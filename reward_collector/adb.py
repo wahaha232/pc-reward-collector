@@ -406,6 +406,13 @@ class Adb:
     def start_activity(self, component: str) -> None:
         self.shell("am", "start", "-n", component, timeout=20)
 
+    def restart_app(self, package: str) -> None:
+        """Force-stop this one app and launch it again (only the given package;
+        used when its ads keep failing to load and the app itself says to restart)."""
+        self.shell("am", "force-stop", package, timeout=15)
+        time.sleep(1.5)
+        self.launch(package)
+
     def wait_for_package(self, package: str, timeout: float = 15) -> Foreground:
         deadline = time.monotonic() + timeout
         last = Foreground("", "")

@@ -993,6 +993,11 @@ class BaseApp:
         # With the app's own tab bar visible this is not an ad: the synthetic >>
         # matched a chevron inside HAHAGO's promo banner (run_20261107_222411).
         arrows = [] if self._has_app_chrome(snapshot) else find_next_arrows(snapshot.image, width, height)
+        # An icon-only >> found by image matching is trusted only in the top-right
+        # corner (where skip arrows sit). One matched at (781, 204), top middle of an
+        # AdMob ad, was ad artwork and opened Chrome (run_20261111_111317). OCR-read
+        # "Next Ad" labels above are not affected.
+        arrows = [a for a in arrows if a.center[0] >= width * 0.75 and a.center[1] <= height * 0.2]
         for item in arrows:
             box = Bounds(
                 item.center[0] - 20,

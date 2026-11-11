@@ -336,3 +336,51 @@ class LotteryFlowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Run111317Test(unittest.TestCase):
+    """run_20261111_111317: image >> misclick into Chrome, top-left ⓧ not found,
+    repeated "載入中…" failures."""
+
+    def test_image_arrow_only_trusted_top_right(self):
+        from reward_collector.vision import XClose
+
+        app = make_app()
+        ad = snap([], activity="com.google.android.gms.ads.AdActivity")
+        arrows = [XClose(Bounds(761, 184, 801, 224), 0.8), XClose(Bounds(1130, 130, 1170, 170), 0.8)]
+        with patch("reward_collector.apps.base.find_next_arrows", return_value=arrows):
+            centers = [t.center for t in app._find_next_targets(ad)]
+        self.assertNotIn((781, 204), centers)  # top middle: ad artwork, opened Chrome
+        self.assertIn((1150, 150), centers)  # top-right skip arrow still used
+
+    def test_fullscreen_ad_topleft_x_is_found(self):
+        app = make_app()
+        targets = [t for t in app._find_close_targets(fixture("line_ad_topleft_x", "com.inmobi.ads.rendering.InMobiAdActivity"))
+                   if t.source in ("corner_close", "image_x")]
+        self.assertTrue(targets)
+        self.assertLess(abs(targets[0].center[0] - 37), 20)
+        self.assertLess(abs(targets[0].center[1] - 37), 20)
+
+    def test_restart_after_repeated_load_failures(self):
+        app = make_app()
+        app.capture = lambda label: snap(HOME)
+        app.ensure_ready = MagicMock()
+        app.open_tab = MagicMock()
+        app._current_tab = "步數"
+        app.launch_wait = 0
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None):
+            app._after_load_failure("a")
+            app.adb.restart_app.assert_not_called()
+            app._after_load_failure("b")
+        app.adb.restart_app.assert_called_once_with(LineWalkApp.package)
+        app.open_tab.assert_called_once_with("步數")
+
+    def test_restarts_are_capped(self):
+        app = make_app()
+        app.capture = lambda label: snap(HOME)
+        app.ensure_ready = MagicMock()
+        app.launch_wait = 0
+        with patch("reward_collector.apps.linewalk.time.sleep", lambda *_: None):
+            for i in range(10):
+                app._after_load_failure(str(i))
+        self.assertEqual(app.adb.restart_app.call_count, app.max_restarts)
