@@ -516,3 +516,51 @@ class LotteryTicketStopTest(unittest.TestCase):
         buttons_snapshot = self._sheet(10, big=0)
         counts = app._lottery_counts(buttons_snapshot)
         self.assertEqual(counts, {"big": 0, "normal": 10})
+
+
+class BigCooldownTest(unittest.TestCase):
+    """BIG must count down before the next draw; the script never waits for it."""
+
+    def _sheet(self):
+        # As seen at 13:30 on 11-11: BIG and the free draw both counting down.
+        return snap([
+            centered("抽 抽 樂", 609, 383, 200),
+            centered("回 復 還 需", 298, 1238, 200),
+            centered("00 : 15 : 06", 349, 1300, 200),
+            centered("479", 1079, 1140, 80),
+            centered("5 張", 935, 1193, 100),
+            centered("抽 1 次", 901, 1243, 160),
+            centered("回 復 還 需 00 : 12 : 53", 886, 1399, 360),
+        ])
+
+    def test_countdowns_are_read_and_big_is_not_offered(self):
+        app = make_app()
+        sheet = self._sheet()
+        self.assertEqual(app._lottery_cooldowns(sheet), {"big": "00:15:06", "free": "00:12:53"})
+        self.assertEqual(set(app._lottery_buttons(sheet)), {"normal"})
+
+    def test_goes_straight_to_normal_without_waiting(self):
+        app = make_app()
+        sheet = self._sheet()
+        result = fixture("line_lottery_result")
+        drawn = {"n": 0}
+
+        def tap(x, y):
+            if (x, y) == (901, 1243):
+                drawn["n"] += 1
+
+        app.adb.tap.side_effect = tap
+        app.capture = lambda label: result if label.startswith("lottery_normal_") else (sheet if drawn["n"] < 2 else snap(HOME))
+        app._open_lottery = lambda: sheet if drawn["n"] < 2 else None
+        result_obj = SimpleNamespace(tapped=[], rewards=0)
+        app._reward_done = lambda res, kind: setattr(res, "rewards", res.rewards + 1)
+        sleeps = []
+        times = iter(range(0, 100000, 30))
+        with patch("reward_collector.apps.linewalk.time.sleep", sleeps.append), patch(
+            "reward_collector.apps.linewalk.time.monotonic", lambda: next(times)
+        ):
+            app._collect_lottery(result_obj)
+        self.assertEqual(result_obj.tapped, ["抽抽樂:normal", "抽抽樂:normal"])
+        self.assertLess(max(sleeps), 10)  # no long wait for the 15-minute countdown
+        cooldown = [c for c in app.logger.event.call_args_list if c.args[0] == "lottery_cooldown"]
+        self.assertEqual(cooldown[0].kwargs["cooldowns"], {"big": "00:15:06", "free": "00:12:53"})

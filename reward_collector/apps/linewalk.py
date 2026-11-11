@@ -325,6 +325,26 @@ class LineWalkApp(BaseApp):
             buttons.setdefault(key, Target(line.text, line.bounds, 100, f"lottery_{key}"))
         return buttons
 
+    def _lottery_cooldowns(self, snapshot: Snapshot) -> dict[str, str]:
+        """Countdowns that replace a button: "回復還需 00:15:06" on the left = BIG,
+        on the right = the free draw (run_20261111_130140). The script never waits
+        for them; it draws the next option instead."""
+        width, _ = self._dims(snapshot)
+        lines = snapshot.ocr.lines
+        cooldowns: dict[str, str] = {}
+        for line in lines:
+            if not normalize_loose(line.text).startswith("回復還需"):
+                continue
+            kind = "big" if line.center[0] < width / 2 else "free"
+            match = re.search(r"\d{1,2}\s*:\s*\d{2}\s*:\s*\d{2}", line.text)
+            if match is None:  # the time can be on its own line just below
+                below = [l for l in lines if 0 < l.center[1] - line.center[1] <= 120
+                         and abs(l.center[0] - line.center[0]) <= 200]
+                match = next((re.search(r"\d{1,2}\s*:\s*\d{2}\s*:\s*\d{2}", l.text) for l in below
+                              if re.search(r"\d{1,2}\s*:\s*\d{2}\s*:\s*\d{2}", l.text)), None)
+            cooldowns.setdefault(kind, re.sub(r"\s", "", match.group(0)) if match else "")
+        return cooldowns
+
     def _lottery_counts(self, snapshot: Snapshot) -> dict[str, int]:
         """Remaining draws shown as a red badge to the upper right of each ticket
         button (11-11: BIG "47", normal "479"). The normal count is tickets ÷ 5, so
@@ -451,6 +471,15 @@ class LineWalkApp(BaseApp):
                 self.logger.console(f"[{self.name}] {reason}，抽抽樂結束（共抽 {draws} 次）")
                 self.logger.event("lottery_done", app=self.key, reason=reason, draws=draws, counts=counts)
                 break
+            cooldowns = self._lottery_cooldowns(snapshot)
+            waiting = {k: t for k, t in cooldowns.items() if k not in buttons}
+            if waiting and waiting != getattr(self, "_told_cooldowns", None):
+                # Never wait for a countdown: say so once and draw the next option.
+                self._told_cooldowns = dict(waiting)
+                names = {"big": "BIG", "free": "免費抽"}
+                parts = "、".join(f"{names[k]} 倒數中（{t or '?'}）" for k, t in waiting.items())
+                self.logger.console(f"[{self.name}] {parts}，不等待，先抽其他")
+                self.logger.event("lottery_cooldown", app=self.key, cooldowns=waiting)
             if kind == "normal" and "normal" in counts:
                 self.control.set_status(f"{self.name}：一般抽獎剩 {counts['normal']} 次")
             target = buttons[kind]
