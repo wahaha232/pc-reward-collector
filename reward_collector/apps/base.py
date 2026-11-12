@@ -13,7 +13,7 @@ from ..redirect import classify_destination, is_unsafe_reward_text, should_block
 from ..runlog import RunLog
 from ..screen import Snapshot, Target, capture
 from ..ui import Bounds, normalize_loose
-from ..vision import find_corner_buttons, find_next_arrows, find_x_close
+from ..vision import find_corner_buttons, find_next_arrows, find_template, find_x_close
 
 AD_OUTCOMES = frozenset({"ad_closed", "ad_ended", "ad_timeout"})
 
@@ -522,6 +522,30 @@ class BaseApp:
                 continue
             return candidate
         return None
+
+    max_install_card_backs = 3
+
+    def _install_card_back(self, snapshot: Snapshot) -> Target | None:
+        """The "←" of an in-ad app-install card, if this screen is one.
+
+        Recognised by OCR "Skip to Goog(le) Play" plus the "←" template between
+        that line and "Install" in the left 40% (portrait and landscape cards).
+        """
+        skip = next((l for l in snapshot.ocr.lines if "skipto" in normalize_loose(l.text)), None)
+        if skip is None:
+            return None
+        width, height = self._dims(snapshot)
+        install = next(
+            (l for l in snapshot.ocr.lines if normalize_loose(l.text) in ("install", "lnstall", "安裝", "立即安裝")),
+            None,
+        )
+        bottom = install.bounds.y1 if install is not None and install.bounds.y1 > skip.bounds.y2 else int(height * 0.6)
+        found = find_template(snapshot.image, "back_arrow.png", (0, skip.bounds.y2, int(width * 0.4), bottom))
+        if found is None:
+            return None
+        (cx, cy), score = found
+        return Target(text="←", bounds=Bounds(cx - 30, cy - 30, cx + 30, cy + 30), score=round(score * 100),
+                      source="install_card_back")
 
     def _candidate_allowed(self, candidate: Target, snapshot: Snapshot) -> bool:
         """App-specific last check on a reward candidate (default: allowed)."""
@@ -1186,6 +1210,7 @@ class BaseApp:
         system_hits = 0
         seq_total: int | None = None
         back_presses = 0
+        install_backs = 0
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1262,6 +1287,19 @@ class BaseApp:
             ):
                 self.logger.event("ad_ended", app=self.key, elapsed=round(elapsed, 1))
                 return "ad_ended"
+
+            back = self._install_card_back(snapshot)
+            if back is not None and install_backs < self.max_install_card_backs:
+                # In-ad "app install" card ("» Skip to Google Play" + a white sheet
+                # with "Install"): its "←" (top left of the sheet) closes it. Never
+                # tap Install / Skip to Google Play. It kept BITWALK stuck for 3+ min
+                # per ad (run_20261112_075404).
+                install_backs += 1
+                self.logger.console(f"[{self.name}] 關閉 App 安裝卡（←）：{back.center}")
+                self.logger.event("install_card_back", app=self.key, center=back.center, score=back.score)
+                self.adb.tap(*back.center)
+                time.sleep(1.5)
+                continue
 
             current, total = self._ad_sequence(snapshot)
             if total:

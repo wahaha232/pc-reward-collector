@@ -69,6 +69,45 @@ def corner_regions(width: int, height: int) -> list[tuple[int, int, int, int]]:
     return [(width - side, top, width, bottom), (0, 0, side, bottom)]
 
 
+def find_template(
+    image_path: Path,
+    name: str,
+    region: tuple[int, int, int, int],
+    threshold: float = 0.85,
+    scales: tuple[float, ...] = (0.85, 1.0, 1.15),
+) -> tuple[tuple[int, int], float] | None:
+    """Best match (center, score) of an asset template inside region (x1, y1, x2, y2)."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    template = _load_template(name)
+    if template is None:
+        return None
+    try:
+        image = cv2.imdecode(np.fromfile(str(image_path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    except (OSError, ValueError):
+        return None
+    if image is None:
+        return None
+    x1, y1, x2, y2 = (max(0, int(v)) for v in region)
+    roi = image[y1:y2, x1:x2]
+    best: tuple[tuple[int, int], float] | None = None
+    for factor in scales:
+        size = max(8, round(template.shape[1] * factor))
+        if roi.shape[0] <= size or roi.shape[1] <= size:
+            continue
+        scaled = cv2.resize(template, (size, size), interpolation=cv2.INTER_AREA)
+        result = cv2.matchTemplate(roi, scaled, cv2.TM_CCOEFF_NORMED)
+        _, score, _, location = cv2.minMaxLoc(result)
+        if best is None or score > best[1]:
+            best = ((x1 + location[0] + size // 2, y1 + location[1] + size // 2), float(score))
+    if best is None or best[1] < threshold:
+        return None
+    return best
+
+
 def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -> list[CornerButton]:
     """Find real round >> / X ad buttons in the top corners of the screenshot.
 

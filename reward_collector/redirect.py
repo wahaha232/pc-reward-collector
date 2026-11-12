@@ -129,6 +129,8 @@ UNSAFE_REWARD_TEXT = (
     "前往商店",
     "前往 Google Play",
     "google play",
+    "goog play",
+    "skip to goog",
     "play store",
     "app store",
     "open in app",
