@@ -15,3 +15,5 @@ __pycache__/
 *.pyc
 *.ocr*.png
 *.ocr*.bmp
+# Remembered wireless-debugging addresses (per computer)
+known_devices.json

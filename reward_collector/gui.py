@@ -373,7 +373,13 @@ class RewardGui:
             try:
                 from .adb import Adb, connection_kind
 
-                devices = [device for device in Adb().devices() if device.online]
+                from .paths import known_devices_path
+
+                adb = Adb()
+                adb.known_path = known_devices_path()
+                devices = [device for device in adb.devices() if device.online]
+                if not devices and adb.connect_known():
+                    devices = [device for device in adb.devices() if device.online]
                 if not devices:
                     text = "未連線（請接 USB 或開啟無線偵錯）"
                 else:

@@ -20,5 +20,10 @@ def app_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def known_devices_path() -> Path:
+    """Wireless addresses that worked before (tried when mDNS finds nothing)."""
+    return app_root() / "known_devices.json"
+
+
 def runtime_root() -> Path:
     return app_root() / "runtime"

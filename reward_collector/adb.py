@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -119,6 +120,8 @@ class Adb:
         self.path = path or find_adb()
         self.serial = serial
         self.reconnect_handler = None
+        # Where wireless addresses that worked are remembered (None = off).
+        self.known_path: Path | None = None
 
     def _cmd(self, args: Sequence[str]) -> list[str]:
         cmd = [self.path]
@@ -208,7 +211,36 @@ class Adb:
         text = (_decode(proc.stdout) + _decode(proc.stderr)).strip()
         return text
 
+    def connect_known(self) -> list[str]:
+        """adb connect to remembered wireless addresses; returns those that connected.
+
+        mDNS finds nothing on some networks (e.g. a laptop hotspot 192.168.137.x)
+        while a plain `adb connect ip:port` works, so remembered addresses are
+        tried first.
+        """
+        if self.known_path is None:
+            return []
+        connected = []
+        for target in load_known_endpoints(self.known_path):
+            text = self.connect(target).casefold()
+            if "connected to" in text and "cannot" not in text and "failed" not in text:
+                connected.append(target)
+        if connected:
+            time.sleep(1)
+        return connected
+
     def pick_device(
+        self,
+        serial: str | None = None,
+        autoconnect: bool = True,
+        connection: str = "auto",
+    ) -> DeviceInfo:
+        device = self._pick_device(serial, autoconnect, connection)
+        if self.known_path is not None and connection_kind(device.serial) == "wireless":
+            remember_endpoint(self.known_path, device.serial)
+        return device
+
+    def _pick_device(
         self,
         serial: str | None = None,
         autoconnect: bool = True,
@@ -228,7 +260,7 @@ class Adb:
             if autoconnect and ":" in wanted:
                 self.connect(wanted)
                 time.sleep(1)
-                return self.pick_device(wanted, autoconnect=False, connection=connection)
+                return self._pick_device(wanted, autoconnect=False, connection=connection)
             raise AdbError(f"device {wanted!r} is not online")
 
         online = [device for device in devices if device.online]
@@ -254,6 +286,13 @@ class Adb:
             )
 
         if autoconnect and connection in ("auto", "wireless"):
+            if self.connect_known():
+                online = [device for device in self.devices() if device.online]
+                if connection == "wireless":
+                    online = [device for device in online if connection_kind(device.serial) == "wireless"]
+                if len(online) == 1:
+                    self.serial = online[0].serial
+                    return online[0]
             for target in self.mdns_services():
                 self.connect(target)
                 time.sleep(1)
@@ -551,6 +590,31 @@ def keyguard_locked_from_dump(text: str) -> bool:
     if "mKeyguardOccluded=true" in text:
         return False
     return any(marker in text for marker in KEYGUARD_MARKERS)
+
+
+_ENDPOINT_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$")
+MAX_KNOWN_ENDPOINTS = 5
+
+
+def load_known_endpoints(path: Path) -> list[str]:
+    """Remembered wireless addresses, most recent first ("192.168.137.219:5555")."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("wireless", []) if isinstance(data, dict) else []
+    return [item for item in items if isinstance(item, str) and _ENDPOINT_RE.match(item)]
+
+
+def remember_endpoint(path: Path, serial: str) -> None:
+    """Keep an ip:port that worked (mDNS service names are not stored)."""
+    if not _ENDPOINT_RE.match(serial or ""):
+        return
+    items = [serial] + [item for item in load_known_endpoints(path) if item != serial]
+    try:
+        path.write_text(json.dumps({"wireless": items[:MAX_KNOWN_ENDPOINTS]}, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def parse_component_packages(output: str) -> set[str]:

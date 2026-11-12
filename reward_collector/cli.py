@@ -9,13 +9,13 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .adb import Adb, AdbError, connection_kind, find_adb
+from .adb import Adb, AdbError, connection_kind, find_adb, remember_endpoint
 from .apps import APP_ALIASES, all_apps, default_apps, resolve_apps
 from .apps.base import BaseApp
 from .control import Control, RunStopped
 from .notify import notify
 from .ocr import OcrError, run_windows_ocr, windows_ocr_available
-from .paths import app_root, runtime_root
+from .paths import app_root, known_devices_path, runtime_root
 from .reconnect import make_reconnect_handler
 from .redirect import register_device_system_packages
 from .runlog import RunLog, prune_old_runs
@@ -47,6 +47,7 @@ def make_run_log(args: argparse.Namespace, prefix: str) -> RunLog:
 def connect(args: argparse.Namespace, logger: RunLog | None = None) -> tuple[Adb, object]:
     path = find_adb()
     adb = Adb(path=path, serial=args.serial)
+    adb.known_path = known_devices_path()
     device = adb.pick_device(args.serial, connection=args.connection)
     system_packages = adb.system_packages()
     register_device_system_packages(system_packages)
@@ -83,11 +84,20 @@ def cmd_devices(args: argparse.Namespace) -> int:
 
 def cmd_connect(args: argparse.Namespace) -> int:
     adb = Adb(serial=args.serial)
+    adb.known_path = known_devices_path()
     if args.target:
-        print(adb.connect(args.target))
+        result = adb.connect(args.target)
+        print(result)
+        if "connected to" in result and "cannot" not in result:
+            remember_endpoint(known_devices_path(), args.target)
     else:
         targets = adb.mdns_services()
         if not targets:
+            known = adb.connect_known()
+            if known:
+                print("connected to remembered address: " + ", ".join(known))
+                time.sleep(1)
+                return cmd_devices(args)
             print("no mDNS wireless-debugging service found")
             return 1
         for target in targets:
@@ -141,7 +151,10 @@ def cmd_wireless(args: argparse.Namespace) -> int:
         if not ip:
             print("cannot read the phone's Wi-Fi IP")
             return 1
-        print(adb.connect(f"{ip}:{args.port}"))
+        result = adb.connect(f"{ip}:{args.port}")
+        print(result)
+        if "connected to" in result and "cannot" not in result:
+            remember_endpoint(known_devices_path(), f"{ip}:{args.port}")
         time.sleep(1)
     except AdbError as exc:
         print(f"error: {exc}")
@@ -161,6 +174,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     adb = Adb(path=adb_path, serial=args.serial)
     try:
         print(f"[OK] adb version: {adb.version().splitlines()[0]}")
+        adb.known_path = known_devices_path()
         device = adb.pick_device(args.serial, connection=args.connection)
     except AdbError as exc:
         print(f"[FAIL] device: {exc}")
