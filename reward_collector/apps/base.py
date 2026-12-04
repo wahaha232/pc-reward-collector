@@ -1178,6 +1178,14 @@ class BaseApp:
     # screen). System BACK never triggers an ad click-through.
     max_back_presses = 2
     end_card_timeout = 40.0
+    # InMobi ads are the ones that hang: give them 60 s, not the app's 120 s
+    # (phone CollectorEngine.adTimeoutNow, 2026-11-17).
+    inmobi_ad_timeout = 60.0
+
+    def _ad_timeout_for(self, activity: str | None) -> float:
+        if "inmobi" in (activity or "").lower():
+            return min(self.ad_timeout, self.inmobi_ad_timeout)
+        return self.ad_timeout
 
     def handle_ad(self, assume_ad: bool = False) -> str:
         outer = getattr(self, "_ad_shots", None)
@@ -1245,6 +1253,8 @@ class BaseApp:
             snapshot = self.capture(f"ad_{index:02d}")
             index += 1
             foreground = snapshot.foreground
+            if "inmobi" in (foreground.activity or "").lower():
+                deadline = min(deadline, segment_start + self._ad_timeout_for(foreground.activity))
             if foreground.package and foreground.package != self.package:
                 kind = classify_destination(foreground.package, self.package)
                 if should_block_redirect(foreground.package, self.package):
