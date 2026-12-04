@@ -64,6 +64,10 @@ class BitWalkApp(BaseApp):
         "遊戲",
         "立即遊玩",
         "贏取大獎",
+        # Gift-card banner on the page; OCR also reads it 搜物卡 / 澧物卡
+        # (phone 2026-11-15/16), so the fragment 物卡 is avoided too.
+        "禮物卡",
+        "物卡",
     )
     exact_terms = ("GET", "CLAIM")
     chrome_terms = ("步行", "賺取", "內容", "步驟歷史紀錄", "步驟歷史記錄")

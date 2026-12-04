@@ -51,6 +51,17 @@ class LineWalkApp(BaseApp):
         "完成任務",
         "挑戰",
         "Sponsored",
+        # The 邀請好友 promotion ("雙方都可獲得金幣!") is never a reward (phone
+        # 2026-11-13 15:02, tapped three times).
+        "可獲得",
+        "雙方都",
+        "邀請",
+        "最高可獲",
+        "快來領取",
+        # Help text, not a button: "獲得金幣的流程" (phone 2026-11-13 20:09).
+        "的流程",
+        "說明",
+        "如何",
     )
     chrome_terms = ("集點", "好友", "使用", "精選")  # bottom navigation bar
     # "載入中…" is the ad loading overlay; the bottom bar stays visible behind it,
