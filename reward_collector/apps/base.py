@@ -609,6 +609,37 @@ class BaseApp:
         """App-specific last check on a reward candidate (default: allowed)."""
         return True
 
+    # The app's balance on screen, group 1 the number (BITWALK "0.123 mBTC").
+    # When it can be read before and after an ad, the reward counts only if it
+    # rose (phone RewardConfirmation: an ad ending is not a payment).
+    balance_pattern: re.Pattern[str] | None = None
+
+    def _balance(self, snapshot: Snapshot) -> float | None:
+        if self.balance_pattern is None:
+            return None
+        for line in snapshot.ocr.lines:
+            match = self.balance_pattern.search(line.text)
+            if not match:
+                continue
+            raw = re.sub(r"\s+", "", match.group(1)).replace("·", ".").replace("．", ".")
+            try:
+                return float(raw)
+            except ValueError:
+                continue
+        return None
+
+    def _ad_reward_confirmed(self, before: Snapshot, label: str) -> bool:
+        was = self._balance(before)
+        if was is None:
+            return True
+        after = self.capture(label)
+        now = self._balance(after)
+        if now is None or now > was or self._looks_like_dialog(after):
+            return True
+        self.logger.console(f"[{self.name}] 廣告結束但餘額沒有增加（{was:g}），不計入獎勵")
+        self.logger.event("reward_unconfirmed", app=self.key, before=was, after=now)
+        return False
+
     def _late_ad_rewarded(self, outcome: str, before: Snapshot, label: str) -> bool:
         """Whether a late-starting ad really paid (default: it ended normally).
         Apps that can verify the reward (LINE 散步趣) override this."""
@@ -775,7 +806,9 @@ class BaseApp:
                     if outcome in ("ad_closed", "ad_ended"):
                         result.ads_closed += 1
                     self._after_ad_cleanup()
-                    if outcome in ("ad_closed", "ad_ended"):
+                    if outcome in ("ad_closed", "ad_ended") and self._ad_reward_confirmed(
+                        snapshot, f"confirm_{tab or 'home'}_{index}"
+                    ):
                         self._reward_done(result, "ad")
                 elif outcome == "confirmed":
                     self._reward_done(result, "confirmed")

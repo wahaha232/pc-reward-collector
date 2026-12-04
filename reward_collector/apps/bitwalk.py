@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from .base import BaseApp
 
 
@@ -73,4 +75,6 @@ class BitWalkApp(BaseApp):
     # from 50). Keep going until the button is gone or stops responding, or the
     # user stops the run; these are only safety caps above that daily limit.
     max_rewards = 60
+    # Balance on the 步行 page; a rewarded ad must raise it (phone AppProfile).
+    balance_pattern = re.compile(r"(\d+\s*[.·．]\s*\d+)\s*mBTC", re.IGNORECASE)
     max_repeat_per_target = 50

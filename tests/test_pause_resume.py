@@ -91,6 +91,8 @@ class PausedTimeTest(unittest.TestCase):
 
 def make_bitwalk(control=None):
     app = BitWalkApp.__new__(BitWalkApp)
+    # Static test screens: the mBTC balance check (test_balance_confirm) is off here.
+    app.balance_pattern = None
     app.width, app.height = 1220, 2712
     app.logger = SimpleNamespace(event=lambda *a, **k: None, console=lambda *a, **k: None)
     app.control = control or Control(enabled=False)

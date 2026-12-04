@@ -151,6 +151,9 @@ def fixture_snapshot(name, app_cls):
 
 def make_app(app_cls):
     app = app_cls.__new__(app_cls)
+    # Static test screens never raise BITWALK's mBTC: the balance check has its
+    # own tests (test_balance_confirm).
+    app.balance_pattern = None
     app.width, app.height = W, H
     app.logger = SimpleNamespace(event=lambda *a, **k: None, console=lambda *a, **k: None)
     app.control = Control(enabled=False)
