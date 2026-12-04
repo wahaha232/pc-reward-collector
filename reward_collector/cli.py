@@ -554,6 +554,31 @@ def parse_reward_count(raw: str) -> int | None:
     return count
 
 
+def cmd_schedule(args: argparse.Namespace) -> int:
+    from . import schedule
+
+    try:
+        if args.schedule_command == "add":
+            name = schedule.add(args.time, args.apps, bool(args.telegram))
+            print(f"[排程] 已新增 {name}：每天 {args.time} 收取 {args.apps}")
+        elif args.schedule_command == "remove":
+            name = schedule.remove(args.time)
+            print(f"[排程] 已刪除 {name}")
+        else:
+            entries = schedule.list_entries()
+            if not entries:
+                print("[排程] 目前沒有排程")
+            for name, command in entries:
+                print(f"{name}  {command}")
+    except ValueError as exc:
+        print(f"[排程] {exc}")
+        return 2
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"[排程] schtasks 失敗：{exc}")
+        return 1
+    return 0
+
+
 def send_run_report(logger, summary: dict) -> int:
     """Write <run>/report.md (this run + today's totals) and send it to Telegram."""
     root = getattr(logger, "root", None)
@@ -676,6 +701,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="保留所有截圖：不刪成功廣告的中間截圖，也不清除超過 7 天的執行紀錄",
     )
     run.set_defaults(func=cmd_run)
+
+    schedule_parser = sub.add_parser("schedule", help="每天定時收取（Windows 工作排程器）")
+    schedule_sub = schedule_parser.add_subparsers(dest="schedule_command", required=True)
+    schedule_add = schedule_sub.add_parser("add", help="新增：每天 HH:MM 收取")
+    schedule_add.add_argument("--time", required=True, help="例如 08:30")
+    schedule_add.add_argument("--apps", default="all", help="例如 bitwalk,linewalk 或 all")
+    schedule_add.add_argument("--telegram", action="store_true", help="每次結束後傳 Telegram")
+    schedule_remove = schedule_sub.add_parser("remove", help="刪除 HH:MM 的排程")
+    schedule_remove.add_argument("--time", required=True)
+    schedule_sub.add_parser("list", help="列出排程")
+    schedule_parser.set_defaults(func=cmd_schedule)
 
     menu = sub.add_parser("menu", help="互動選單：選擇要收取的 App")
     menu.set_defaults(func=lambda args: interactive_menu())
