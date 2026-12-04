@@ -9,6 +9,7 @@ from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
 from ..control import Control
+from ..ad_rules import MAX_KEEP_WATCH_TAPS, find_keep_watching
 from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
 from ..runlog import RunLog
 from ..screen import Snapshot, Target, capture
@@ -1211,6 +1212,7 @@ class BaseApp:
         seq_total: int | None = None
         back_presses = 0
         install_backs = 0
+        keep_watch_taps = 0
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1278,6 +1280,21 @@ class BaseApp:
             if self._looks_like_ad(snapshot):
                 ad_seen = True
 
+            keep = find_keep_watching(snapshot)
+            if keep is not None and keep_watch_taps < MAX_KEEP_WATCH_TAPS:
+                # "确认关闭？…不会获得任何奖励": the X came too early. Keep watching
+                # and give the video its full time again (phone 1.2.64).
+                keep_watch_taps += 1
+                ad_seen = True
+                self.logger.console(f"[{self.name}] 廣告問是否放棄獎勵，按「{keep.text}」繼續觀看")
+                self.logger.event("ad_keep_watching", app=self.key, center=keep.center, count=keep_watch_taps)
+                self.adb.tap(*keep.center)
+                time.sleep(1.5)
+                now = time.monotonic()
+                segment_start = now
+                deadline = max(deadline, now + self.ad_timeout)
+                continue
+
             if (
                 ad_seen
                 and elapsed >= 4
@@ -1327,6 +1344,7 @@ class BaseApp:
                         check.foreground.package == self.package
                         and not self._looks_like_ad(check)
                         and not self._find_close_targets(check)
+                        and find_keep_watching(check) is None
                     ):
                         closed = True
                         break
