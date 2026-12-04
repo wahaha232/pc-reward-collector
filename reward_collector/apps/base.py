@@ -1267,7 +1267,12 @@ class BaseApp:
                     )
                     self.adb.keyevent("BACK")
                     time.sleep(1.5)
-                    self.recover_to_app()
+                    if self.adb.foreground().package == self.package:
+                        # Back closed only the store page laid over the ad: the ad
+                        # and its reward are still there (phone ad_redirect_closed).
+                        self.logger.event("ad_redirect_closed", app=self.key, package=foreground.package)
+                    else:
+                        self.recover_to_app()
                     ad_seen = True
                     continue
                 if kind == "SYSTEM":
