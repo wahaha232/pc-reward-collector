@@ -71,3 +71,45 @@ def is_mintegral_placeholder(snapshot: Snapshot, saw_reward_countdown: bool, has
     if not any(marker in loose for marker in _MINTEGRAL_PLACEHOLDER_MARKERS):
         return False
     return not has_mintegral_reward_countdown(snapshot)
+
+
+# An ad with no countdown, nothing to tap and no change for this long is stuck
+# (phone AdStuck, 2026-11-13: a playable held BITWALK 9 minutes). Video motion
+# counts as progress only during the first MOTION_PROGRESS_MAX seconds, so an
+# endless animated playable is still left in the end.
+NO_PROGRESS_SECONDS = 60.0
+MOTION_PROGRESS_MAX = 90.0
+_SIG_GRID = 12
+
+
+def is_stuck(ad_seen: bool, elapsed: float, min_watch: float, since_progress: float) -> bool:
+    return ad_seen and elapsed >= min_watch and since_progress >= NO_PROGRESS_SECONDS
+
+
+def screen_signature(image_path) -> tuple[int, ...] | None:
+    """A coarse 12x12 grey thumbnail of the screenshot, or None if unreadable."""
+    try:
+        from PIL import Image
+
+        with Image.open(image_path) as image:
+            gray = image.convert("L")
+            width, height = gray.size
+            return tuple(
+                gray.getpixel(
+                    (
+                        min(width - 1, int(((i % _SIG_GRID) + 0.5) * width / _SIG_GRID)),
+                        min(height - 1, int(((i // _SIG_GRID) + 0.5) * height / _SIG_GRID)),
+                    )
+                )
+                for i in range(_SIG_GRID * _SIG_GRID)
+            )
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def image_moved(previous: tuple[int, ...] | None, current: tuple[int, ...] | None) -> bool:
+    """A fair part of the screen changed (a playing video); a blinking cursor is not enough."""
+    if previous is None or current is None or len(previous) != len(current):
+        return False
+    changed = sum(1 for a, b in zip(previous, current) if abs(a - b) > 24)
+    return changed >= len(previous) // 10

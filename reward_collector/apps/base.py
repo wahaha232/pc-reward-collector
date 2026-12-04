@@ -13,11 +13,16 @@ from ..ad_rules import (
     MAX_CONSECUTIVE_NO_FILL,
     MAX_KEEP_WATCH_TAPS,
     MINTEGRAL_PLACEHOLDER_WAIT,
+    MOTION_PROGRESS_MAX,
+    NO_PROGRESS_SECONDS,
     PLAY_ENDCARD_GRACE,
     find_keep_watching,
     has_mintegral_reward_countdown,
+    image_moved,
     is_mintegral_placeholder,
     is_play_store_endcard,
+    is_stuck,
+    screen_signature,
 )
 from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
 from ..runlog import RunLog
@@ -1245,6 +1250,9 @@ class BaseApp:
         stuck_reason: str | None = None
         play_endcard_since: float | None = None
         saw_reward_countdown = False
+        last_progress = start
+        last_screen = ""
+        last_signature: tuple[int, ...] | None = None
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1255,6 +1263,7 @@ class BaseApp:
                 paused_mark += paused_delta
                 deadline += paused_delta
                 segment_start += paused_delta
+                last_progress += paused_delta
                 if play_endcard_since is not None:
                     play_endcard_since += paused_delta
             now = time.monotonic()
@@ -1333,6 +1342,7 @@ class BaseApp:
                 time.sleep(1.5)
                 now = time.monotonic()
                 segment_start = now
+                last_progress = now
                 deadline = max(deadline, now + self.ad_timeout)
                 continue
 
@@ -1498,6 +1508,19 @@ class BaseApp:
                     break
             else:
                 play_endcard_since = None
+
+            # No countdown, nothing changes, nothing to tap for a minute: stuck.
+            signature = screen_signature(snapshot.image)
+            moving = elapsed < MOTION_PROGRESS_MAX and image_moved(last_signature, signature)
+            if signature is not None:
+                last_signature = signature
+            screen_text = normalize_loose(snapshot.text)
+            if screen_text != last_screen or self._has_ad_countdown(snapshot) or moving:
+                last_progress = time.monotonic()
+                last_screen = screen_text
+            if is_stuck(ad_seen, elapsed, self.ad_min_watch, time.monotonic() - last_progress):
+                stuck_reason = f"no countdown, no control, no change for {NO_PROGRESS_SECONDS:g} s"
+                break
 
             if not ad_seen and elapsed >= 6:
                 break
