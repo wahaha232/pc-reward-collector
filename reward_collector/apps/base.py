@@ -21,6 +21,7 @@ from ..ad_rules import (
     image_moved,
     is_mintegral_placeholder,
     is_play_store_endcard,
+    is_remote_ad_surface,
     is_stuck,
     screen_signature,
 )
@@ -813,6 +814,9 @@ class BaseApp:
             chrome=self._has_app_chrome(snapshot),
             expect_ad=expect_ad,
         )
+        if is_remote_ad_surface(foreground.package, foreground.activity):
+            self.logger.console(f"[{self.name}] Facebook 內的 Meta 廣告，等待觀看完畢")
+            return self.handle_ad(assume_ad=True)
         if foreground.package and foreground.package != self.package:
             kind = classify_destination(foreground.package, self.package)
             self.logger.event(
@@ -1303,6 +1307,7 @@ class BaseApp:
         last_progress = start
         last_screen = ""
         last_signature: tuple[int, ...] | None = None
+        remote_host_logged = False
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1340,7 +1345,16 @@ class BaseApp:
             foreground = snapshot.foreground
             if "inmobi" in (foreground.activity or "").lower():
                 deadline = min(deadline, segment_start + self._ad_timeout_for(foreground.activity))
-            if foreground.package and foreground.package != self.package:
+            remote_ad = is_remote_ad_surface(foreground.package, foreground.activity)
+            if remote_ad:
+                # Meta's ad drawn inside Facebook: handle it like an in-app ad.
+                ad_seen = True
+                if not remote_host_logged:
+                    remote_host_logged = True
+                    self.logger.event(
+                        "ad_remote_host", app=self.key, package=foreground.package, activity=foreground.activity
+                    )
+            if not remote_ad and foreground.package and foreground.package != self.package:
                 kind = classify_destination(foreground.package, self.package)
                 if should_block_redirect(foreground.package, self.package):
                     self.logger.event(

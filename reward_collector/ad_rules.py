@@ -113,3 +113,17 @@ def image_moved(previous: tuple[int, ...] | None, current: tuple[int, ...] | Non
         return False
     changed = sum(1 for a, b in zip(previous, current) if abs(a - b) > 24)
     return changed >= len(previous) // 10
+
+
+# Meta Audience Network can draw its ad inside the Facebook app: the window in
+# front is com.facebook.katana / com.facebook.ads.*RemoteActivity. It is this
+# run's ad, not a redirect (phone RemoteAdHost, BITWALK 2026-11-25). Only the
+# ad activity counts; Facebook's own screens stay the user's app.
+_REMOTE_AD_HOSTS = frozenset({"com.facebook.katana", "com.facebook.lite", "com.facebook.orca"})
+_REMOTE_AD_ACTIVITY_PREFIX = "com.facebook.ads."
+
+
+def is_remote_ad_surface(package: str | None, activity: str | None) -> bool:
+    return (package or "").strip() in _REMOTE_AD_HOSTS and (activity or "").strip().startswith(
+        _REMOTE_AD_ACTIVITY_PREFIX
+    )
