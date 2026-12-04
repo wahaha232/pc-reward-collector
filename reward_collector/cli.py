@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 import time
 import traceback
@@ -18,6 +19,7 @@ from .ocr import OcrError, run_windows_ocr, windows_ocr_available
 from .paths import app_root, known_devices_path, runtime_root
 from .reconnect import make_reconnect_handler
 from .redirect import register_device_system_packages
+from .report import send_telegram, write_report
 from .runlog import RunLog, prune_old_runs
 
 
@@ -371,17 +373,18 @@ def _cmd_run(args, logger, control, on_started) -> int:
     finally:
         control.close()
         # Written even on Ctrl+C or an unexpected error, so the run is never lost.
-        logger.summary(
-            {
-                "mode": "dry-run" if args.dry_run else "run",
-                "device": device.serial,
-                "apps": results,
-                "stopped": stopped,
-                "interrupted": interrupted,
-                "stop_after": stop_after,
-                "total_rewards": total_rewards,
-            }
-        )
+        summary_payload = {
+            "mode": "dry-run" if args.dry_run else "run",
+            "device": device.serial,
+            "apps": results,
+            "stopped": stopped,
+            "interrupted": interrupted,
+            "stop_after": stop_after,
+            "total_rewards": total_rewards,
+        }
+        logger.summary(summary_payload)
+        if getattr(args, "telegram", False):
+            send_run_report(logger, summary_payload)
     if not stopped:
         notify_no_rewards(results, bool(args.dry_run), bool(getattr(args, "no_notify", False)))
     failed = [item for item in results if item.get("errors")]
@@ -551,6 +554,28 @@ def parse_reward_count(raw: str) -> int | None:
     return count
 
 
+def send_run_report(logger, summary: dict) -> int:
+    """Write <run>/report.md (this run + today's totals) and send it to Telegram."""
+    root = getattr(logger, "root", None)
+    if root is None:
+        return 127
+    try:
+        report = write_report(summary, Path(root))
+        code = send_telegram(report)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[Telegram] 傳送失敗：{exc!r}", flush=True)
+        logger.event("telegram_error", error=repr(exc))
+        return 1
+    if code == 0:
+        print(f"[Telegram] 已傳送執行結果：{report}", flush=True)
+    elif code == 127:
+        print("[Telegram] 找不到 send_report.ps1（可用環境變數 RC_TELEGRAM_SCRIPT 指定），只寫入 report.md", flush=True)
+    else:
+        print(f"[Telegram] 傳送失敗，結束碼 {code}；報告在 {report}", flush=True)
+    logger.event("telegram", exit_code=code, report=str(report))
+    return code
+
+
 def notify_no_rewards(results: list[dict], dry_run: bool, no_notify: bool) -> None:
     if dry_run or no_notify or not results:
         return
@@ -638,6 +663,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--dry-run", action="store_true", help="只顯示第一個可點擊目標，不真的點擊")
     run.add_argument("--no-notify", action="store_true", help="沒有獎勵時不要跳出 Windows 通知")
+    run.add_argument("--telegram", action="store_true", help="結束後把執行結果（含今天累計）傳到 Telegram")
     run.add_argument(
         "--no-controls",
         action="store_true",
