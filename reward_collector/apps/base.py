@@ -627,12 +627,35 @@ class BaseApp:
 
     no_candidate_retries = 2
 
+    # A leftover ad Back cannot leave: force-stop and reopen the app this many
+    # times per run, then leave the app to the user (phone restartAppClean /
+    # ad_trapped, 2026-11-13: a playable held BITWALK nine minutes).
+    max_clean_restarts = 5
+    clean_restarts = 0
+    ad_trapped = False
+
     def _recover_main_screen(self, snapshot: Snapshot) -> bool:
         """Try to get back to the app's main screen. Returns False when the main
         screen is already showing (so looking again would not change anything)."""
         if self._looks_like_ad(snapshot):
             self.logger.event("leftover_ad", app=self.key, foreground=snapshot.foreground.component)
-            self.handle_ad()
+            outcome = self.handle_ad()
+            if outcome == "ad_timeout":
+                if self.clean_restarts < self.max_clean_restarts:
+                    self.clean_restarts += 1
+                    self.logger.console(f"[{self.name}] 廣告關不掉，重新開啟 App（{self.clean_restarts}/{self.max_clean_restarts}）")
+                    self.logger.event("clean_restart", app=self.key, count=self.clean_restarts)
+                    try:
+                        self.adb.restart_app(self.package)
+                        self.adb.wait_for_package(self.package, timeout=self.launch_wait + 6)
+                        time.sleep(self.launch_wait)
+                    except AdbError as exc:
+                        self.logger.event("clean_restart_error", app=self.key, error=str(exc))
+                    return True
+                self.ad_trapped = True
+                self.logger.console(f"[{self.name}] 廣告無法關閉，請手動關閉後再收")
+                self.logger.event("ad_trapped", app=self.key)
+                return False
             self._after_ad_cleanup()
             return True
         if self._looks_like_dialog(snapshot) or not self._has_app_chrome(snapshot):
@@ -657,6 +680,8 @@ class BaseApp:
         attempts: dict[str, int] = {}
         info_hits: dict[str, int] = {}  # "no ad available" help dialogs per button
         consecutive_no_fill = 0
+        self.clean_restarts = 0
+        self.ad_trapped = False
         for tab in self.collection_tabs or ("",):
             if tab:
                 self.open_tab(tab)
@@ -674,6 +699,9 @@ class BaseApp:
                         break
                     snapshot = self.capture(f"collect_{tab or 'home'}_{index}_retry{retries}")
                     candidate = self._pick_reward(snapshot, attempts)
+                if self.ad_trapped:
+                    result.skipped_reason = "ad could not be closed (left to the user)"
+                    return
                 if candidate is None:
                     result.skipped_reason = result.skipped_reason or "no reward candidate on screen"
                     self.logger.event(
