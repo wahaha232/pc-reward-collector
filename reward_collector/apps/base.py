@@ -10,9 +10,13 @@ from ..ad_actions import is_next_ad_label
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
 from ..control import Control
 from ..ad_rules import (
+    MAX_CONSECUTIVE_NO_FILL,
     MAX_KEEP_WATCH_TAPS,
+    MINTEGRAL_PLACEHOLDER_WAIT,
     PLAY_ENDCARD_GRACE,
     find_keep_watching,
+    has_mintegral_reward_countdown,
+    is_mintegral_placeholder,
     is_play_store_endcard,
 )
 from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
@@ -623,6 +627,7 @@ class BaseApp:
 
         attempts: dict[str, int] = {}
         info_hits: dict[str, int] = {}  # "no ad available" help dialogs per button
+        consecutive_no_fill = 0
         for tab in self.collection_tabs or ("",):
             if tab:
                 self.open_tab(tab)
@@ -678,6 +683,17 @@ class BaseApp:
                 label = normalize_loose(candidate.text)
                 expect_ad = any(normalize_loose(word) in label for word in self.ad_button_words if word)
                 outcome = self.after_reward(snapshot, f"after_{tab or 'home'}_{index}", expect_ad=expect_ad)
+                if outcome == "ad_no_fill":
+                    consecutive_no_fill += 1
+                    self._after_ad_cleanup()
+                    if consecutive_no_fill >= MAX_CONSECUTIVE_NO_FILL:
+                        self.logger.console(f"[{self.name}] 連續 {consecutive_no_fill} 個空白廣告，先停止這個 App")
+                        self.logger.event("ad_no_fill_stop", app=self.key, consecutive=consecutive_no_fill)
+                        result.skipped_reason = result.skipped_reason or "ads not loading (no fill)"
+                        return
+                    continue
+                if outcome in ("ad_closed", "ad_ended"):
+                    consecutive_no_fill = 0
                 if outcome in AD_OUTCOMES:
                     info_hits.pop(key, None)
                     if outcome in ("ad_closed", "ad_ended"):
@@ -1228,6 +1244,7 @@ class BaseApp:
         keep_watch_taps = 0
         stuck_reason: str | None = None
         play_endcard_since: float | None = None
+        saw_reward_countdown = False
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1318,6 +1335,28 @@ class BaseApp:
                 segment_start = now
                 deadline = max(deadline, now + self.ad_timeout)
                 continue
+
+            if has_mintegral_reward_countdown(snapshot):
+                saw_reward_countdown = True
+            if (
+                ad_seen
+                and elapsed >= MINTEGRAL_PLACEHOLDER_WAIT
+                and is_mintegral_placeholder(snapshot, saw_reward_countdown, self._has_ad_countdown(snapshot))
+            ):
+                # Grey Mintegral placeholder, no video: leave now instead of waiting
+                # out the timeout for a reward that never comes (phone ad_no_fill).
+                self.logger.console(f"[{self.name}] 廣告沒有載入影片（空白廣告），提早離開")
+                self.logger.event("ad_no_fill", app=self.key, elapsed=round(elapsed, 1), activity=foreground.activity)
+                for target in self._find_close_targets(snapshot)[:2]:
+                    self.adb.tap(*target.center)
+                    time.sleep(1.2)
+                    check = self.capture(f"ad_no_fill_check_{index:02d}")
+                    if check.foreground.package == self.package and not self._looks_like_ad(check):
+                        return "ad_no_fill"
+                self.adb.keyevent("BACK")
+                time.sleep(1.2)
+                self.recover_to_app()
+                return "ad_no_fill"
 
             if (
                 ad_seen
