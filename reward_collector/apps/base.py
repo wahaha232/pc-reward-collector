@@ -9,7 +9,12 @@ from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
 from ..control import Control
-from ..ad_rules import MAX_KEEP_WATCH_TAPS, find_keep_watching
+from ..ad_rules import (
+    MAX_KEEP_WATCH_TAPS,
+    PLAY_ENDCARD_GRACE,
+    find_keep_watching,
+    is_play_store_endcard,
+)
 from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
 from ..runlog import RunLog
 from ..screen import Snapshot, Target, capture
@@ -1221,6 +1226,8 @@ class BaseApp:
         back_presses = 0
         install_backs = 0
         keep_watch_taps = 0
+        stuck_reason: str | None = None
+        play_endcard_since: float | None = None
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -1231,6 +1238,8 @@ class BaseApp:
                 paused_mark += paused_delta
                 deadline += paused_delta
                 segment_start += paused_delta
+                if play_endcard_since is not None:
+                    play_endcard_since += paused_delta
             now = time.monotonic()
             if now >= deadline:
                 if not ad_seen or back_presses >= self.max_back_presses:
@@ -1441,6 +1450,16 @@ class BaseApp:
                         break
                     continue
 
+            if ad_seen and is_play_store_endcard(snapshot):
+                if play_endcard_since is None:
+                    play_endcard_since = time.monotonic()
+                    self.logger.event("ad_play_endcard", app=self.key)
+                elif time.monotonic() - play_endcard_since >= PLAY_ENDCARD_GRACE:
+                    stuck_reason = "only Skip to Google Play left"
+                    break
+            else:
+                play_endcard_since = None
+
             if not ad_seen and elapsed >= 6:
                 break
             time.sleep(self.poll_interval)
@@ -1450,6 +1469,9 @@ class BaseApp:
             self.recover_if_needed()
             return "ad_closed"
 
+        if stuck_reason is not None:
+            self.logger.console(f"[{self.name}] 廣告卡住（{stuck_reason}），提早離開")
+            self.logger.event("ad_stuck", app=self.key, reason=stuck_reason)
         if ad_seen:
             self.logger.console(f"[{self.name}] 廣告未見關閉鈕，返回 App")
             self.logger.event("ad_timeout", app=self.key, back_presses=back_presses)

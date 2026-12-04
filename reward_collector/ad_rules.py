@@ -32,3 +32,12 @@ def find_keep_watching(snapshot: Snapshot) -> Target | None:
         if normalize_loose(line.text) in KEEP_WATCHING_BUTTONS:
             return Target(text=line.text, bounds=line.bounds, score=100, source="keep_watching")
     return None
+
+
+# Only "Skip to Google Play" is left: give an X this long, then leave instead
+# of waiting two minutes for nothing (phone 2026-11-14 10:41).
+PLAY_ENDCARD_GRACE = 8.0
+
+
+def is_play_store_endcard(snapshot: Snapshot) -> bool:
+    return "skiptogoog" in normalize_loose(snapshot.text)
