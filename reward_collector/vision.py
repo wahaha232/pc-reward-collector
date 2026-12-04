@@ -21,9 +21,12 @@ TEMPLATE_DIR = Path(__file__).resolve().parent / "assets" / "templates"
 # Real ad-SDK round buttons cropped from runtime screenshots (1220px-wide screen).
 # kind -> template file names. "next" is the >> skip arrow, "close" is the X.
 CORNER_TEMPLATES = {
-    "next": ("next_circle.png",),
-    "close": ("close_circle.png",),
+    "next": ("next_circle.png", "skip_bar.png", "chevron_circle.png", "thin_chevron.png"),
+    "close": ("close_circle.png", "thin_close.png", "outline_close.png", "ring_close.png", "edge_close.png"),
 }
+# Mintegral's thin > / X sit level with the status bar (y ~ 88), above the
+# top-right box: search that box from y = 0 for these (phone 1.2.64).
+CORNER_FROM_SCREEN_TOP = frozenset({"chevron_circle.png", "thin_chevron.png", "thin_close.png"})
 CORNER_TEMPLATE_BASE_WIDTH = 1220
 CORNER_THRESHOLD = 0.78
 
@@ -137,7 +140,8 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
                 # X buttons may be top-left; >> skip arrows sit top-right.
                 if kind == "next" and region_index == 1:
                     continue
-                roi = image[y1:y2, x1:x2]
+                y_start = 0 if (region_index == 0 and name in CORNER_FROM_SCREEN_TOP) else y1
+                roi = image[y_start:y2, x1:x2]
                 for factor in (0.85, 1.0, 1.15):
                     size = max(12, round(template.shape[1] * base * factor))
                     if size >= roi.shape[0] or size >= roi.shape[1]:
@@ -147,7 +151,7 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
                     _, score, _, location = cv2.minMaxLoc(result)
                     if score < threshold:
                         continue
-                    left, top = x1 + location[0], y1 + location[1]
+                    left, top = x1 + location[0], y_start + location[1]
                     found.append(CornerButton(kind, Bounds(left, top, left + size, top + size), float(score)))
     buttons: list[CornerButton] = []
     for button in sorted(found, key=lambda item: item.score, reverse=True):
