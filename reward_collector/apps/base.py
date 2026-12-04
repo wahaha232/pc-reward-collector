@@ -463,6 +463,30 @@ class BaseApp:
         return f"{prefix}@{round(cx / grid)},{round(cy / grid)}"
 
     no_effect_recheck_wait = 3.0
+    # A watch-ad button's ad may take this long to load (phone awaitAdStart:
+    # 20 s, telling "started late" from "not loaded"). Counted from the tap.
+    ad_start_wait = 20.0
+    ad_start_poll = 2.0
+
+    def _wait_for_late_ad(self, label: str, expect_ad: bool) -> tuple[Snapshot, bool]:
+        """Look again for an ad after a tap that seemed to do nothing."""
+        time.sleep(self.no_effect_recheck_wait)
+        recheck = self.capture(label)
+        late_ad = self._looks_like_ad(recheck)
+        if late_ad or not expect_ad or not self._has_app_chrome(recheck):
+            return recheck, late_ad
+        waited = self.settle_wait + 1.2 + self.no_effect_recheck_wait
+        tries = 0
+        while waited < self.ad_start_wait:
+            time.sleep(self.ad_start_poll)
+            waited += self.ad_start_poll
+            tries += 1
+            recheck = self.capture(f"{label}_wait{tries}")
+            if self._looks_like_ad(recheck) or not self._has_app_chrome(recheck):
+                self.logger.event("ad_started_late", app=self.key, waited=round(waited, 1))
+                return recheck, self._looks_like_ad(recheck)
+        self.logger.event("ad_not_loaded", app=self.key, waited=round(waited, 1))
+        return recheck, False
 
     def _term_priority(self, candidate: Target) -> int:
         """Index of the first reward term the label matches (lower = tap first)."""
@@ -723,9 +747,7 @@ class BaseApp:
                 if outcome in ("no_change", "changed") and after is not None and self._still_offered(candidate, after):
                     # Ads can take a few seconds to load: look once more before
                     # deciding the tap did nothing.
-                    time.sleep(self.no_effect_recheck_wait)
-                    recheck = self.capture(f"recheck_{tab or 'home'}_{index}")
-                    late_ad = self._looks_like_ad(recheck)
+                    recheck, late_ad = self._wait_for_late_ad(f"recheck_{tab or 'home'}_{index}", expect_ad)
                     if late_ad or (expect_ad and not self._has_app_chrome(recheck)):
                         self.logger.event("ad_detected_late", app=self.key, foreground=recheck.foreground.component)
                         late_outcome = self.handle_ad(assume_ad=not late_ad)
