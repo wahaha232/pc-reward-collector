@@ -1,0 +1,108 @@
+"""Whether the collector may act on what is in front right now (phone ActionGate).
+
+A tap on a screen that does not belong to the target app is how a non-reward
+app gets operated by mistake (phone 2026-11-12: HAHAGO received Back presses
+for four minutes while the collector believed it was in LINE). The only safe
+rule is positive identification: a tap needs the foreground to be the target
+package; an unidentified foreground is treated as foreign.
+
+Back on another app is allowed only on the exact package the run judged to be
+its ad's redirect a moment ago, never on a launcher or system surface, and
+never on an app the run knows nothing about - that is the user's.
+"""
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+ALLOW = "allow"
+DENY = "deny"
+UNKNOWN = "unknown"
+
+TAP = "tap"
+BACK = "back"
+
+# A redirect judged a moment ago may take Back for this long.
+BACK_AUTHORIZATION_SECONDS = 10.0
+
+
+def decide(
+    action: str,
+    foreground: str | None,
+    target: str,
+    back_authorized: str | None = None,
+    protected_surface: Callable[[str], bool] = lambda package: False,
+    ad_host: str | None = None,
+) -> str:
+    fg = (foreground or "").strip()
+    host = (ad_host or "").strip()
+    if action == TAP:
+        if not fg:
+            return UNKNOWN
+        if fg == target or (host and fg == host):
+            return ALLOW
+        return DENY
+    if action == BACK:
+        if not fg:
+            return UNKNOWN
+        if fg == target:
+            return ALLOW
+        if protected_surface(fg):
+            return DENY
+        if back_authorized and fg == back_authorized.strip():
+            return ALLOW
+        if host and fg == host:
+            return ALLOW
+        return DENY
+    return ALLOW
+
+
+class GatedAdb:
+    """Wraps Adb: tap / swipe / BACK go through decide(); everything else passes through."""
+
+    def __init__(self, adb, target: str, logger, app_key: str, protected_surface: Callable[[str], bool]):
+        self._adb = adb
+        self._target = target
+        self._logger = logger
+        self._app_key = app_key
+        self._protected = protected_surface
+        self._back_package: str | None = None
+        self._back_until = 0.0
+        self.ad_host: str | None = None
+
+    def __getattr__(self, name):
+        return getattr(self._adb, name)
+
+    def authorize_back(self, package: str) -> None:
+        """The run judged `package` to be its ad's redirect: Back may close it shortly."""
+        self._back_package = package
+        self._back_until = time.monotonic() + BACK_AUTHORIZATION_SECONDS
+
+    def _foreground_package(self) -> str:
+        try:
+            return self._adb.foreground().package or ""
+        except Exception:  # noqa: BLE001 - an unreadable foreground is "unknown"
+            return ""
+
+    def _allowed(self, action: str, detail: dict) -> bool:
+        fg = self._foreground_package()
+        back_ok = self._back_package if time.monotonic() < self._back_until else None
+        decision = decide(action, fg, self._target, back_ok, self._protected, self.ad_host)
+        if decision == ALLOW:
+            return True
+        self._logger.event(
+            "action_denied", app=self._app_key, action=action, foreground=fg, decision=decision, **detail
+        )
+        return False
+
+    def tap(self, x: int, y: int) -> None:
+        if self._allowed(TAP, {"x": x, "y": y}):
+            self._adb.tap(x, y)
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
+        if self._allowed(TAP, {"x": x1, "y": y1}):
+            self._adb.swipe(x1, y1, x2, y2, duration_ms)
+
+    def keyevent(self, key: str) -> None:
+        if key != "BACK" or self._allowed(BACK, {}):
+            self._adb.keyevent(key)

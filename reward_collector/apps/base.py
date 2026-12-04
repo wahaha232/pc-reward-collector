@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..action_gate import GatedAdb
 from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
@@ -177,7 +178,14 @@ class BaseApp:
     ocr_scale = 2.0
 
     def __init__(self, adb: Adb, logger: RunLog, control: Control | None = None):
-        self.adb = adb
+        # Every tap / swipe / BACK must be on the target app (phone ActionGate).
+        self.adb = GatedAdb(
+            adb,
+            self.package,
+            logger,
+            self.key,
+            protected_surface=lambda package: classify_destination(package, self.package) == "SYSTEM",
+        )
         self.logger = logger
         self.control = control or Control(enabled=False)
         self.out_dir = logger.app_dir(self.key)
@@ -438,6 +446,16 @@ class BaseApp:
             self.logger.console(f"[{self.name}] 切換頁籤後前景變成 {foreground.component}")
             self.recover_to_app()
         return True
+
+    def _authorize_back(self, package: str) -> None:
+        """Let the next BACK close `package`, judged to be this run's redirect."""
+        authorize = getattr(self.adb, "authorize_back", None)
+        if authorize is not None:
+            authorize(package)
+
+    def _set_ad_host(self, package: str | None) -> None:
+        if hasattr(self.adb, "ad_host"):
+            self.adb.ad_host = package
 
     def recover_to_app(self) -> None:
         try:
@@ -829,6 +847,7 @@ class BaseApp:
             if should_block_redirect(foreground.package, self.package):
                 self.logger.console(f"[{self.name}] 攔截跳轉（{kind}）：{foreground.package}")
                 self.logger.event("blocked_redirect", app=self.key, package=foreground.package, kind=kind)
+                self._authorize_back(foreground.package)
                 self.adb.keyevent("BACK")
                 time.sleep(1.5)
                 self.recover_to_app()
@@ -1283,6 +1302,7 @@ class BaseApp:
                 self._prune_ad_shots(shots, outcome)
 
     def _handle_ad(self, assume_ad: bool = False) -> str:
+        self._set_ad_host(None)
         start = time.monotonic()
         deadline = start + self.ad_timeout
         segment_start = start
@@ -1349,6 +1369,7 @@ class BaseApp:
             if remote_ad:
                 # Meta's ad drawn inside Facebook: handle it like an in-app ad.
                 ad_seen = True
+                self._set_ad_host(foreground.package)
                 if not remote_host_logged:
                     remote_host_logged = True
                     self.logger.event(
@@ -1364,6 +1385,7 @@ class BaseApp:
                         activity=foreground.activity,
                         kind=kind,
                     )
+                    self._authorize_back(foreground.package)
                     self.adb.keyevent("BACK")
                     time.sleep(1.5)
                     if self.adb.foreground().package == self.package:
