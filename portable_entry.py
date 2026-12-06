@@ -1,3 +1,6 @@
+import sys
+
 from reward_collector.cli import main
 
-raise SystemExit(main())
+argv = sys.argv[1:] or ["gui"]
+raise SystemExit(main(argv))

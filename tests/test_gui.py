@@ -76,6 +76,13 @@ class HelpersTest(unittest.TestCase):
         self.assertFalse(gui.build_run_args(["bitwalk"], None).keep_screenshots)
         self.assertTrue(gui.build_run_args(["bitwalk"], None, keep_screenshots=True).keep_screenshots)
 
+    def test_serial_flag(self):
+        self.assertIsNone(gui.build_run_args(["bitwalk"], None).serial)
+        self.assertEqual(
+            gui.build_run_args(["bitwalk"], None, serial="192.168.68.106:5555").serial,
+            "192.168.68.106:5555",
+        )
+
     def test_format_elapsed(self):
         self.assertEqual(gui.format_elapsed(65), "01:05")
         self.assertEqual(gui.format_elapsed(3725), "1:02:05")
@@ -194,6 +201,45 @@ class WindowTest(unittest.TestCase):
             w.start()
         warn.assert_called_once()
         self.assertFalse(w.running)
+
+    def test_multi_device_selector_passes_chosen_serial(self):
+        from reward_collector.adb import DeviceInfo
+
+        d1 = DeviceInfo(serial="192.168.68.106:5555", state="device", model="G8341")
+        d2 = DeviceInfo(
+            serial="adb-797XJBXSGICEEIKZ-Iu4Wzo._adb-tls-connect._tcp",
+            state="device",
+            model="2311DRK48G",
+        )
+        w = self.window
+        w.events.put(("devices", [d1, d2]))
+        self.assertTrue(self.wait_for(lambda: w.selected_serial() == d1.serial))
+        self.assertEqual(str(w.device_combo["state"]), "readonly")
+        self.assertEqual(len(w.device_combo["values"]), 2)
+
+        # Pick the second phone and verify start() passes its serial.
+        second_label = gui.format_device_label(d2)
+        w.device_var.set(second_label)
+        w._on_device_selected()
+        self.assertEqual(w.selected_serial(), d2.serial)
+
+        seen = {}
+
+        def fake_run(args, control=None, on_started=None):
+            seen["args"] = args
+            if control is not None:
+                control.close()
+            return 0
+
+        with patch("reward_collector.gui.cmd_run", fake_run):
+            w.start()
+            self.assertTrue(self.wait_for(lambda: not w.running))
+        self.assertEqual(seen["args"].serial, d2.serial)
+
+        # Re-applying the same device list preserves the previously chosen phone.
+        w.events.put(("devices", [d1, d2]))
+        self.pump(0.3)
+        self.assertEqual(w.selected_serial(), d2.serial)
 
 
 if __name__ == "__main__":
