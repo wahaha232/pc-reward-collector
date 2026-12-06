@@ -1,6 +1,6 @@
 # Kilo 本地模型啟動句：PC 版守衛補齊手機版全部功能（2026-12-04）
 
-模型：Ternary-Bonsai-2.5-27B（local-lite，48K 上下文）。**這一批沒有預先寫好的程式碼**，每個階段只有規格，程式和測試由本地模型自己寫。
+模型：Ternary-Bonsai-2.5-27B（local-lite，48K 上下文、約 6K 輸出）。**這一批沒有預先寫好的程式碼**，每個階段只有規格，程式和測試由本地模型自己寫。因為輸出有限，一個階段可能要分多次對話完成；每次都靠 `docs/reports/kilo-local-pc-parity_progress.md` 與 `wip-Sn` 提交續接。
 分支：`feat/pc-parity`（從 `feat/pc-sync-phone` 0.2.6 建立）。不合併 main、不發版。
 階段編號接續上一批（S1～S17 已用過），從 **S18** 開始，自動執行器才不會把舊的 `(S1)` 提交當成已完成。
 
@@ -9,12 +9,14 @@
 ```
 powershell -ExecutionPolicy Bypass -File "D:\Claude\ai-global-rules\kilo_stage_runner.ps1" -RepoPath "<pc-reward-collector 的資料夾>" -PromptDir "docs/kilo-local-pc-parity" -Branch "feat/pc-parity" -StageTimeoutMin 150 -MaxRetry 2
 ```
-先看會做什麼可以加 `-DryRun`。中斷後再執行同一行會從沒完成的階段接著做。
+先看會做什麼可以加 `-DryRun`。中斷後再執行同一行會從沒完成的階段接著做；本地模型會先讀 `docs/reports/kilo-local-pc-parity_progress.md` 與 `wip-Sn` 提交，從上次做到的地方繼續。
 
 ## 方法二：手動一段一段貼
 用 **local-lite agent**，每個階段開一個**新對話**，貼這一句（把 N 換成 18～37）：
 
-> 在 pc-collector repo 先執行 `git fetch origin`，再執行 `git ls-tree --name-only origin/main docs/kilo-local-pc-parity/` 找到 `SN_` 開頭的檔名，用 `git show "origin/main:docs/kilo-local-pc-parity/<那個檔名>"` 讀提示詞，照做第 N 階段。禁止使用雲端 AI 寫程式。
+> 在 pc-collector repo 先執行 `git fetch origin`，再執行 `git ls-tree --name-only origin/main docs/kilo-local-pc-parity/` 找到 `SN_` 開頭的檔名，用 `git show "origin/main:docs/kilo-local-pc-parity/<那個檔名>"` 讀提示詞。**先讀共同規則的「跨對話續接」，再看 `git log --oneline origin/feat/pc-parity`（找 `wip-SN` 與 `SN-1` 完成提交）和 `git show origin/feat/pc-parity:docs/reports/kilo-local-pc-parity_progress.md`，從進度檔的「下一步」接著做第 N 階段。** 禁止使用雲端 AI 寫程式。
+>
+> **輸出中斷也不會丟進度**：每完成一個小塊就把 `docs/reports/kilo-local-pc-parity_progress.md` 更新並推送 `wip-SN`；新對話會先讀它再接著做。
 
 ## 階段
 | 階段 | 內容 | 來源 |
