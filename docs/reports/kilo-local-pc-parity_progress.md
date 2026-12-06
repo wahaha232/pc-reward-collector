@@ -1,7 +1,7 @@
 ﻿# PC 版補齊手機版：進度
 
 ## 目前階段
-S18（狀態：進行中）
+S18（狀態：完成）
 
 ## 本階段範圍
 - [x] 分析現有用程式碼架構
@@ -25,8 +25,7 @@ S18（狀態：進行中）
 - python -m pytest tests/test_touch_monitor.py -q → 10 passed
 
 ## 下一步
-- 更新進度檔後 git add + commit (wip-S18) + push origin HEAD:feat/pc-parity
-- 待 GitHub Actions 雲端測試通過後，做唯一一次含 (S18) 的完成提交並把進度狀態改為「完成」
+- 本階段結束。新階段請開新對話，依本檔流程續接
 
 ## 已改／新增檔案
 - reward_collector/touch_monitor.py — find_touch_device / is_touch_down / touched_since / unavailable_reason
@@ -35,7 +34,9 @@ S18（狀態：進行中）
 - docs/reports/kilo-local-pc-parity_progress.md — 進度檔
 
 ## 最後推送
-尚未推送
+4cfcc2a (wip-S18) → feat/pc-parity
 
 ## 雲端測試
-尚未跑
+已通過：GitHub Actions run #22 (4cfcc2a) → success
+
+
