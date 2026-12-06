@@ -250,7 +250,7 @@ class RewardGui:
         preview_box.pack(side="left", fill="y")
         self.preview = tk.Label(preview_box, text="（開始後顯示手機截圖）", width=30, anchor="center", bg="#f2f2f2")
         self.preview.pack(fill="both", expand=True)
-        log_box = ttk.LabelFrame(body, text="執行紀錄（與 CMD 視窗相同）", padding=4)
+        log_box = ttk.LabelFrame(body, text="執行紀錄", padding=4)
         log_box.pack(side="left", fill="both", expand=True, padx=(8, 0))
         self.log = ScrolledText(log_box, font=("Consolas", 10), wrap="word", state="disabled", height=20)
         self.log.pack(fill="both", expand=True)
@@ -608,7 +608,7 @@ def main_gui() -> int:
     original_out, original_err = sys.stdout, sys.stderr
     sys.stdout = StreamTee(original_out, gui.events)
     sys.stderr = StreamTee(original_err, gui.events)
-    print("獎勵守衛 - PC 自動收取（視窗版）已開啟；執行過程會同時顯示在這個 CMD 視窗與程式視窗。", flush=True)
+    print("獎勵守衛 - PC 自動收取（視窗版）已開啟。", flush=True)
     try:
         root.mainloop()
     finally:

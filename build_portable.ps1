@@ -32,7 +32,7 @@ foreach ($name in $adbFiles) {
     --noconfirm `
     --clean `
     --onedir `
-    --console `
+    --windowed `
     --name RewardCollector `
     --icon "$PSScriptRoot\reward_collector\assets\icon\app.ico" `
     --paths $PSScriptRoot `
