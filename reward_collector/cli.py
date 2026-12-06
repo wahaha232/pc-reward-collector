@@ -535,6 +535,40 @@ def interactive_menu() -> int:
 MAX_REWARD_COUNT = 999
 
 
+
+def cmd_touch_test(args: argparse.Namespace) -> int:
+    """測試真人觸控偵測（getevent）。"""
+    from . import touch_monitor as tm_mod
+
+    logger = make_run_log(args, "touch_test")
+    adb, device = connect(args, logger)
+
+    print(f"裝置：{device.model} ({device.serial})")
+    print("啟動 touch_monitor...")
+    tm = tm_mod.TouchMonitor(adb, logger)
+    if not tm.start():
+        print(f"Cannot read touch events: {tm.unavailable_reason}")
+        return 2
+    print("✓ touch_monitor 已啟動")
+
+    end_at = time.monotonic() + args.seconds
+    print(f"監聽 {args.seconds} 秒，按 Ctrl+C 提前停止...")
+    last_printed = 0
+    try:
+        while time.monotonic() < end_at:
+            time.sleep(0.5)
+            if tm.touches > last_printed:
+                print(f"偵測到觸控（第 {tm.touches} 次）")
+                last_printed = tm.touches
+    except KeyboardInterrupt:
+        pass
+    finally:
+        tm.stop()
+
+    print(f"總觸控次數：{tm.touches}")
+    return 0
+
+
 def _run_gui() -> int:
     from .gui import main_gui  # imported lazily: gui imports cli
 
@@ -723,6 +757,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(probe)
     probe.add_argument("app", help="hahago / bitwalk / ahealth / walkearn")
     probe.set_defaults(func=cmd_probe)
+
+    touch_test = sub.add_parser("touch-test", help="測試真人觸控偵測（getevent）")
+    add_common(touch_test)
+    touch_test.add_argument("--seconds", type=int, default=20, help="監聽秒數（預設 20）")
+    touch_test.set_defaults(func=cmd_touch_test)
 
     return parser
 
