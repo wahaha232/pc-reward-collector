@@ -1,42 +1,48 @@
 ﻿# PC 版補齊手機版：進度
 
 ## 目前階段
-S18（狀態：完成）
+S19（狀態：進行中）
 
 ## 本階段範圍
 - [x] 分析現有用程式碼架構
-- [x] 實作 S18 補齊功能
-- [x] 寫測試
+- [ ] 實作 S19 補齊功能
+- [ ] 寫測試
 
 ## 做到一半
-- 已讀取 S18 規格（docs/kilo-local-pc-parity/S18_真人觸控偵測.md）與 00_共同規則.md
-- touch_monitor.py：
-  - find_touch_device 重寫為逐裝置 block 解析（回傳第一個含 ABS_MT_POSITION_X 的裝置路徑）
-  - is_touch_down 改用 ABS_MT_TRACKING_ID（last token != FFFFFFFF → True；BTN_TOUCH+DOWN → True）
-  - 新增 touched_since(t) 方法
-  - 新增 unavailable_reason 屬性（start 失敗路徑設定 no_touch_device / str(e)）
-- cli.py：
-  - cmd_touch_test 對齊 spec（connect → TouchMonitor → start 失敗印 Cannot read touch events 並 return 2 → 0.5s 輪詢 → 總觸控次數）
-  - 註冊 touch-test 子命令（--seconds，預設 20）
-- tests/test_touch_monitor.py：10 個測試（find_touch_device 4 + is_touch_down 6）
+- 已讀取 S19 規格（docs/kilo-local-pc-parity/S19_導流判斷與使用者App判斷.md）與 00_共同規則.md
+- redirect_judge.py（新增）：
+  - OWN_ACTION_WINDOW=8.0 / AD_REDIRECT_GRACE=10.0 / OWN_HOME_GRACE=5.0
+  - GUARD_PACKAGE / SHADE_PACKAGE / STORE_OR_BROWSER
+  - is_ad_redirect(package, since_own_action, user_touched)
+  - is_users_app(...) 依 spec 順序判斷（target/systemui → False；user_touched → True；guard → False；launcher/settings → not (0<=since_own_home<=OWN_HOME_GRACE)；remote_ad → False；0<=since_ad_frame<AD_REDIRECT_GRACE → False；其餘 not is_ad_redirect）
+- action_gate.py：
+  - GatedAdb 新增 last_action_at / last_home_at（init 0.0）
+  - tap / swipe 回傳 bool，只在真正送出時更新 last_action_at
+  - keyevent 送出時更新 last_action_at（HOME 也更新 last_home_at）
+  - launch / restart_app / start_activity 覆寫並記錄 last_action_at
+  - since_last_action() / since_home()
+- tests/test_redirect_judge.py（新增）：
+  - IsAdRedirectTest 7 個、IsUsersAppTest 8 個、GatedAdbTimestampTest 6 個
+  - 修正 test_remote_ad_is_not_users_app：移除 user_touched=True，與 spec 規則順序一致（user_touched 規則先於 remote_ad 規則）
 
 ## 驗證
-- python -m py_compile 全部通過
-- python -m pytest tests/test_touch_monitor.py -q → 10 passed
+- 本地不可執行 python/pytest；待 GitHub Actions 驗證
 
 ## 下一步
-- 本階段結束。新階段請開新對話，依本檔流程續接
+- base.py：
+  - class attr touch = None；_handle_ad 中 ad 確認時更新 self._last_ad_frame_at = time.monotonic()
+  - 新增 _is_launcher / _is_users_app 方法（user_app_check 事件）
+- cli.py _cmd_run：啟動/停止 TouchMonitor 並傳給各 App
+- CI 通過後完成 (S19) 最終 commit
 
 ## 已改／新增檔案
-- reward_collector/touch_monitor.py — find_touch_device / is_touch_down / touched_since / unavailable_reason
-- reward_collector/cli.py — cmd_touch_test 對齊 spec、touch-test 子命令註冊
-- tests/test_touch_monitor.py — 新增
+- reward_collector/redirect_judge.py — 新增
+- reward_collector/action_gate.py — GatedAdb 計時
+- tests/test_redirect_judge.py — 新增
 - docs/reports/kilo-local-pc-parity_progress.md — 進度檔
 
 ## 最後推送
-4cfcc2a (wip-S18) → feat/pc-parity
+（待 push）
 
 ## 雲端測試
-已通過：GitHub Actions run #22 (4cfcc2a) → success
-
-
+（待 push 後驗證）

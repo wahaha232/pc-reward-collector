@@ -69,6 +69,8 @@ class GatedAdb:
         self._back_package: str | None = None
         self._back_until = 0.0
         self.ad_host: str | None = None
+        self.last_action_at = 0.0
+        self.last_home_at = 0.0
 
     def __getattr__(self, name):
         return getattr(self._adb, name)
@@ -95,14 +97,47 @@ class GatedAdb:
         )
         return False
 
-    def tap(self, x: int, y: int) -> None:
+    def tap(self, x: int, y: int) -> bool:
         if self._allowed(TAP, {"x": x, "y": y}):
             self._adb.tap(x, y)
+            self.last_action_at = time.monotonic()
+            return True
+        return False
 
-    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> bool:
         if self._allowed(TAP, {"x": x1, "y": y1}):
             self._adb.swipe(x1, y1, x2, y2, duration_ms)
+            self.last_action_at = time.monotonic()
+            return True
+        return False
 
     def keyevent(self, key: str) -> None:
         if key != "BACK" or self._allowed(BACK, {}):
             self._adb.keyevent(key)
+            self.last_action_at = time.monotonic()
+            if key == "HOME":
+                self.last_home_at = time.monotonic()
+
+    def launch(self, package: str) -> None:
+        self._adb.launch(package)
+        self.last_action_at = time.monotonic()
+
+    def restart_app(self, package: str) -> None:
+        self._adb.restart_app(package)
+        self.last_action_at = time.monotonic()
+
+    def start_activity(self, component: str) -> None:
+        self._adb.start_activity(component)
+        self.last_action_at = time.monotonic()
+
+    def since_last_action(self) -> float:
+        # Seconds since the guard's last action; -1.0 if it has not acted yet.
+        if self.last_action_at == 0.0:
+            return -1.0
+        return time.monotonic() - self.last_action_at
+
+    def since_home(self) -> float:
+        # Seconds since the guard pressed HOME; -1.0 if it has not.
+        if self.last_home_at == 0.0:
+            return -1.0
+        return time.monotonic() - self.last_home_at
