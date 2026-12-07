@@ -84,7 +84,7 @@ class FakeRawAdb:
     def __init__(self, package):
         self.package = package
         self.taps, self.keys, self.swipes = [], [], []
-        self.launches, self.starts, self_restarts = [], [], []
+        self.launches, self.starts, self.restarts = [], [], []
 
     def foreground(self):
         return Foreground(self.package, "Main")
