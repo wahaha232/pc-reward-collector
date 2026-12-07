@@ -26,7 +26,8 @@ from ..ad_rules import (
     is_stuck,
     screen_signature,
 )
-from ..redirect import classify_destination, is_unsafe_reward_text, should_block_redirect
+from ..redirect import KNOWN_LAUNCHERS, classify_destination, is_unsafe_reward_text, should_block_redirect
+from ..redirect_judge import is_users_app
 from ..runlog import RunLog
 from ..screen import Snapshot, Target, capture
 from ..ui import Bounds, normalize_loose
@@ -69,6 +70,7 @@ class BaseApp:
     key = ""
     name = ""
     package = ""
+    touch = None
     use_nodes = False
     collection_tabs: tuple[str, ...] = ()
     tab_points: dict[str, tuple[int, int]] = {}
@@ -190,6 +192,7 @@ class BaseApp:
         self.control = control or Control(enabled=False)
         self.out_dir = logger.app_dir(self.key)
         self.width, self.height = adb.screen_size()
+        self._last_ad_frame_at = 0.0
 
     def scale_point(self, pt: tuple[int, int]) -> tuple[int, int]:
         x, y = pt
@@ -1448,6 +1451,7 @@ class BaseApp:
             system_hits = 0
             if self._looks_like_ad(snapshot):
                 ad_seen = True
+                self._last_ad_frame_at = time.monotonic()
 
             keep = find_keep_watching(snapshot)
             if keep is not None and keep_watch_taps < MAX_KEEP_WATCH_TAPS:
@@ -1661,6 +1665,51 @@ class BaseApp:
             self.recover_to_app()
             return "ad_timeout"
         return "no_ad"
+
+    def _since_own_action(self) -> float:
+        """Seconds since the guard's last action; -1.0 if it never acted."""
+        fn = getattr(self.adb, "since_last_action", None)
+        return fn() if callable(fn) else -1.0
+
+    def _user_touched_since_action(self) -> bool:
+        """True when a real finger touched the screen after the guard's last action."""
+        touch = getattr(self, "touch", None)
+        if touch is None or not getattr(touch, "available", False):
+            return False
+        last_action_at = getattr(self.adb, "last_action_at", None)
+        return bool(last_action_at is not None and touch.touched_since(last_action_at))
+
+    def _is_launcher(self, package: str) -> bool:
+        """Launcher / system surface: not the user's app, not an ad."""
+        return package in KNOWN_LAUNCHERS or classify_destination(package, self.package) == "SYSTEM"
+
+    def _is_users_app(self, package: str, activity: str = "") -> bool:
+        """Is the foreground app the user's own app (not the ad, not a redirect)?
+
+        Checks in order, first match wins (see redirect_judge.is_users_app)."""
+        since_own_action = self._since_own_action()
+        user_touched = self._user_touched_since_action()
+        since_ad_frame = self._last_ad_frame_at if self._last_ad_frame_at else -1.0
+        result = is_users_app(
+            package,
+            self.package,
+            since_own_action=since_own_action,
+            user_touched=user_touched,
+            is_launcher=self._is_launcher(package),
+            is_settings=package == "com.android.settings",
+            since_own_home=self.adb.since_home(),
+            remote_ad=is_remote_ad_surface(package, activity),
+            since_ad_frame=since_ad_frame,
+        )
+        self.logger.event(
+            "user_app_check",
+            app=self.key,
+            package=package,
+            result=result,
+            since_action=round(since_own_action, 1) if since_own_action >= 0 else -1.0,
+            touched=user_touched,
+        )
+        return result
 
     def recover_if_needed(self) -> None:
         foreground = self.adb.foreground()

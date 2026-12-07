@@ -313,6 +313,14 @@ def _cmd_run(args, logger, control, on_started) -> int:
         if show_window:
             print("[控制] 也可以用畫面右上角「獎勵收取控制」視窗的 暫停／繼續／停止 按鈕", flush=True)
         print(f"[控制] 或在 {control_dir} 建立 PAUSE 檔暫停（刪除即繼續）、建立 STOP 檔停止", flush=True)
+    from . import touch_monitor as tm_mod
+
+    monitor = tm_mod.TouchMonitor(adb, logger)
+    if monitor.start():
+        print("[觸控偵測] 已啟動", flush=True)
+    else:
+        print(f"[觸控偵測] {monitor.unavailable_reason}", flush=True)
+        print("觸控偵測無法使用，使用者操作手機時不會自動暫停", flush=True)
     stopped = False
     interrupted = False
     stop_after = getattr(args, "stop_after", None) or None
@@ -330,6 +338,7 @@ def _cmd_run(args, logger, control, on_started) -> int:
             try:
                 control.checkpoint()
                 app = app_cls(adb, logger, control)
+                app.touch = monitor
                 app.keep_screenshots = bool(getattr(args, "keep_screenshots", False))
                 result = app.collect(
                     dry_run=args.dry_run, max_rewards=args.max_rewards, stop_after=remaining
@@ -371,6 +380,7 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 logger.event("stop_after_reached", rewards=total_rewards, target=stop_after)
                 break
     finally:
+        monitor.stop()
         control.close()
         # Written even on Ctrl+C or an unexpected error, so the run is never lost.
         summary_payload = {

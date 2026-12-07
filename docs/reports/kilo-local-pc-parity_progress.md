@@ -1,48 +1,59 @@
-ï»¿# PC ç‰ˆè£œé½Šæ‰‹æ©Ÿç‰ˆï¼šé€²åº¦
+# PC ª©¸É»ô¤â¾÷ª©¡G¶i«×
 
-## ç›®å‰éšæ®µ
-S19ï¼ˆç‹€æ…‹ï¼šé€²è¡Œä¸­ï¼‰
+## ¥Ø«e¶¥¬q
+S19¡]ª¬ºA¡G¶i¦æ¤¤¡A«İ GitHub Actions ÅçÃÒ¡^
 
-## æœ¬éšæ®µç¯„åœ
-- [x] åˆ†æç¾æœ‰ç”¨ç¨‹å¼ç¢¼æ¶æ§‹
-- [ ] å¯¦ä½œ S19 è£œé½ŠåŠŸèƒ½
-- [ ] å¯«æ¸¬è©¦
+## ¥»¶¥¬q½d³ò
+- [x] ¤ÀªR²{¦³¥Îµ{¦¡½X¬[ºc
+- [x] ¹ê§@ S19 ¸É»ô¥\¯à
+- [x] ¼g´ú¸Õ
 
-## åšåˆ°ä¸€åŠ
-- å·²è®€å– S19 è¦æ ¼ï¼ˆdocs/kilo-local-pc-parity/S19_å°æµåˆ¤æ–·èˆ‡ä½¿ç”¨è€…Appåˆ¤æ–·.mdï¼‰èˆ‡ 00_å…±åŒè¦å‰‡.md
-- redirect_judge.pyï¼ˆæ–°å¢ï¼‰ï¼š
+## °µ¨ì¤@¥b
+- ¤wÅª¨ú S19 ³W®æ¡]docs/kilo-local-pc-parity/S19_¾É¬y§PÂ_»P¨Ï¥ÎªÌApp§PÂ_.md¡^»P 00_¦@¦P³W«h.md
+- redirect_judge.py¡]·s¼W¡^¡G
   - OWN_ACTION_WINDOW=8.0 / AD_REDIRECT_GRACE=10.0 / OWN_HOME_GRACE=5.0
   - GUARD_PACKAGE / SHADE_PACKAGE / STORE_OR_BROWSER
   - is_ad_redirect(package, since_own_action, user_touched)
-  - is_users_app(...) ä¾ spec é †åºåˆ¤æ–·ï¼ˆtarget/systemui â†’ Falseï¼›user_touched â†’ Trueï¼›guard â†’ Falseï¼›launcher/settings â†’ not (0<=since_own_home<=OWN_HOME_GRACE)ï¼›remote_ad â†’ Falseï¼›0<=since_ad_frame<AD_REDIRECT_GRACE â†’ Falseï¼›å…¶é¤˜ not is_ad_redirectï¼‰
-- action_gate.pyï¼š
-  - GatedAdb æ–°å¢ last_action_at / last_home_atï¼ˆinit 0.0ï¼‰
-  - tap / swipe å›å‚³ boolï¼Œåªåœ¨çœŸæ­£é€å‡ºæ™‚æ›´æ–° last_action_at
-  - keyevent é€å‡ºæ™‚æ›´æ–° last_action_atï¼ˆHOME ä¹Ÿæ›´æ–° last_home_atï¼‰
-  - launch / restart_app / start_activity è¦†å¯«ä¸¦è¨˜éŒ„ last_action_at
+  - is_users_app(...) ¨Ì spec ¶¶§Ç§PÂ_¡]target/systemui ¡÷ False¡Fuser_touched ¡÷ True¡Fguard ¡÷ False¡Flauncher/settings ¡÷ not (0<=since_own_home<=OWN_HOME_GRACE)¡Fremote_ad ¡÷ False¡F0<=since_ad_frame<AD_REDIRECT_GRACE ¡÷ False¡F¨ä¾l not is_ad_redirect¡^
+- action_gate.py¡G
+  - GatedAdb ·s¼W last_action_at / last_home_at¡]init 0.0¡^
+  - tap / swipe ¦^¶Ç bool¡A¥u¦b¯u¥¿°e¥X®É§ó·s last_action_at
+  - keyevent °e¥X®É§ó·s last_action_at¡]HOME ¤]§ó·s last_home_at¡^
+  - launch / restart_app / start_activity ÂĞ¼g¨Ã°O¿ı last_action_at
   - since_last_action() / since_home()
-- tests/test_redirect_judge.pyï¼ˆæ–°å¢ï¼‰ï¼š
-  - IsAdRedirectTest 7 å€‹ã€IsUsersAppTest 8 å€‹ã€GatedAdbTimestampTest 6 å€‹
-  - ä¿®æ­£ test_remote_ad_is_not_users_appï¼šç§»é™¤ user_touched=Trueï¼Œèˆ‡ spec è¦å‰‡é †åºä¸€è‡´ï¼ˆuser_touched è¦å‰‡å…ˆæ–¼ remote_ad è¦å‰‡ï¼‰
+- base.py¡G
+  - class attr touch = None¡F__init__ ¤¤ self._last_ad_frame_at = 0.0
+  - handle_ad °j°é¤¤ _looks_like_ad ®É§ó·s self._last_ad_frame_at = time.monotonic()
+  - _since_own_action()¡]getattr «OÅ@¡A¨S¦³¦^¶Ç -1.0¡^
+  - _user_touched_since_action()¡]touch ¦s¦b¥B available ®É touched_since(adb.last_action_at)¡^
+  - _is_launcher()¡]KNOWN_LAUNCHERS ©Î classify_destination == "SYSTEM"¡^
+  - _is_users_app()¡]²Õ°Ñ¼Æ©I¥s is_users_app¡Fis_settings=com.android.settings¡Fremote_ad=is_remote_ad_surface¡Fsince_ad_frame ¬° 0 ®É -1.0¡F°O user_app_check ¨Æ¥ó¡^
+- cli.py _cmd_run¡G
+  - «Ø¥ß TouchMonitor(adb, logger) ¨Ã start()¡]¥¢±Ñ¤]Ä~Äò¡A¦L¡uÄ²±±°»´úµLªk¨Ï¥Î¡A¨Ï¥ÎªÌ¾Ş§@¤â¾÷®É¤£·|¦Û°Ê¼È°±¡v¡^
+  - ¨C­Ó app «Ø¥ß«á app.touch = monitor
+  - finally ¤¤ monitor.stop()
+- tests/test_redirect_judge.py¡]·s¼W¡^¡G
+  - IsAdRedirectTest 7 ­Ó¡BIsUsersAppTest 8 ­Ó¡BGatedAdbTimestampTest 6 ­Ó
+  - ­×¥¿ test_remote_ad_is_not_users_app¡G²¾°£ user_touched=True¡A»P spec ³W«h¶¶§Ç¤@­P¡]user_touched ³W«h¥ı©ó remote_ad ³W«h¡^
 
-## é©—è­‰
-- æœ¬åœ°ä¸å¯åŸ·è¡Œ python/pytestï¼›å¾… GitHub Actions é©—è­‰
+## ÅçÃÒ
+- ¥»¦a¤£¥i°õ¦æ python/pytest¡F«İ GitHub Actions ÅçÃÒ
+- ¤w³v¦æ¹ï·Ó S19 ³W®æÅçÃÒ¡Gis_users_app Ã±ature¡BGatedAdb ­p®É¡Bbase.py ±µ½u¡Bcli.py TouchMonitor ±Ò°±¡]TouchMonitor.__init__(adb, logger) Ã±ature ¬Û²Å¡^
 
-## ä¸‹ä¸€æ­¥
-- base.pyï¼š
-  - class attr touch = Noneï¼›_handle_ad ä¸­ ad ç¢ºèªæ™‚æ›´æ–° self._last_ad_frame_at = time.monotonic()
-  - æ–°å¢ _is_launcher / _is_users_app æ–¹æ³•ï¼ˆuser_app_check äº‹ä»¶ï¼‰
-- cli.py _cmd_runï¼šå•Ÿå‹•/åœæ­¢ TouchMonitor ä¸¦å‚³çµ¦å„ App
-- CI é€šéå¾Œå®Œæˆ (S19) æœ€çµ‚ commit
+## ¤U¤@¨B
+- µ¥«İ GitHub Actions CI µ²ªG
+- CI ³q¹L«á§¹¦¨ (S19) ³Ì²× commit¡]feat: redirect judge with own-action window and user-app check (S19)¡^¡A¶i«×ÀÉ¼Ğ¡u§¹¦¨¡v
 
-## å·²æ”¹ï¼æ–°å¢æª”æ¡ˆ
-- reward_collector/redirect_judge.py â€” æ–°å¢
-- reward_collector/action_gate.py â€” GatedAdb è¨ˆæ™‚
-- tests/test_redirect_judge.py â€” æ–°å¢
-- docs/reports/kilo-local-pc-parity_progress.md â€” é€²åº¦æª”
+## ¤w§ï¡ş·s¼WÀÉ®×
+- reward_collector/redirect_judge.py ¡X ·s¼W
+- reward_collector/action_gate.py ¡X GatedAdb ­p®É
+- reward_collector/apps/base.py ¡X touch / _last_ad_frame_at / _is_users_app µ¥¤èªk
+- reward_collector/cli.py ¡X TouchMonitor ±Ò°±
+- tests/test_redirect_judge.py ¡X ·s¼W
+- docs/reports/kilo-local-pc-parity_progress.md ¡X ¶i«×ÀÉ
 
-## æœ€å¾Œæ¨é€
-ï¼ˆå¾… pushï¼‰
+## ³Ì«á±À°e
+¡]«İ push¡^
 
-## é›²ç«¯æ¸¬è©¦
-ï¼ˆå¾… push å¾Œé©—è­‰ï¼‰
+## ¶³ºİ´ú¸Õ
+¡]«İ push «áÅçÃÒ¡^
