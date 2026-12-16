@@ -8,6 +8,15 @@ from pathlib import Path
 from ..action_gate import GatedAdb
 from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
+from ..auto_resume import (
+    MAX_AUTO_PAUSE,
+    REASON_KEYGUARD,
+    REASON_TOUCH,
+    REASON_USER_LEFT,
+    can_auto_resume,
+    pause_times_out,
+    user_left_resume,
+)
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
 from ..control import Control
 from ..ad_rules import (
@@ -193,6 +202,10 @@ class BaseApp:
         self.out_dir = logger.app_dir(self.key)
         self.width, self.height = adb.screen_size()
         self._last_ad_frame_at = 0.0
+        self._user_left_at = 0.0
+        self._touch_seen_at = 0.0
+        # The control is shared: each app sets its own check when it is created.
+        self.control.resume_check = self._resume_check
 
     def scale_point(self, pt: tuple[int, int]) -> tuple[int, int]:
         x, y = pt
@@ -262,6 +275,7 @@ class BaseApp:
             self.adb.wake()
 
     def capture(self, label: str) -> Snapshot:
+        self._check_user_touch()
         self.control.checkpoint()
         paused = getattr(self.control, "paused_seconds", 0.0)
         if paused > getattr(self, "_paused_seen", 0.0):
@@ -1710,6 +1724,73 @@ class BaseApp:
             touched=user_touched,
         )
         return result
+
+    # ------------------------------------------------ yield to the user (S20)
+
+    def _yield_to_user(self, package: str) -> None:
+        """The user switched to another app: pause without BACK / relaunch."""
+        self.logger.event("user_switched_app", app=self.key, package=package)
+        self.logger.console(
+            f"[{self.name}] 你正在使用其他 App（{package}），已暫停；"
+            f"回到 {self.name} 或停在桌面 3 分鐘會自動繼續"
+        )
+        self._user_left_at = time.monotonic()
+        self.control.pause(REASON_USER_LEFT)
+        self.control.checkpoint()
+        try:
+            if self.adb.foreground().package != self.package:
+                self.recover_to_app()
+        except AdbError as exc:
+            self.logger.event("recover_error", app=self.key, error=str(exc))
+
+    def _check_user_touch(self) -> None:
+        """A new real touch pauses the run (resumes after 5 quiet seconds)."""
+        touch = getattr(self, "touch", None)
+        if touch is None or not getattr(touch, "available", False):
+            return
+        last = getattr(touch, "last_touch_at", 0.0) or 0.0
+        if last <= getattr(self, "_touch_seen_at", 0.0):
+            return
+        self._touch_seen_at = last
+        if getattr(self.control, "paused", False):
+            return
+        self.logger.event("user_touch_pause", app=self.key)
+        self.logger.console(f"[{self.name}] 偵測到你在操作手機，已暫停；放開 5 秒後自動繼續")
+        self.control.pause(REASON_TOUCH)
+
+    def _resume_check(self, reason: str, paused_for: float) -> str | None:
+        """control.resume_check: why an automatic pause may end, "stop", or None."""
+        if reason not in (REASON_TOUCH, REASON_KEYGUARD, REASON_USER_LEFT):
+            return None
+        try:
+            foreground = self.adb.foreground()
+            front = foreground.package
+        except Exception:  # noqa: BLE001 - phone briefly unreachable
+            front = None
+        try:
+            locked = bool(self.adb.is_keyguard_locked())
+        except Exception:  # noqa: BLE001
+            locked = False
+        now = time.monotonic()
+        touch = getattr(self, "touch", None)
+        last = (getattr(touch, "last_touch_at", 0.0) or 0.0) if touch is not None else 0.0
+        if reason in (REASON_TOUCH, REASON_KEYGUARD):
+            if pause_times_out(reason) and paused_for >= MAX_AUTO_PAUSE:
+                self.logger.event("paused_too_long", app=self.key, reason=reason, seconds=round(paused_for))
+                self.logger.console(f"[{self.name}] 暫停超過 {MAX_AUTO_PAUSE / 60:g} 分鐘，停止這次收取")
+                return "stop"
+            if can_auto_resume(reason, locked, last, now, target_in_front=front == self.package):
+                return "quiet"
+            return None
+        return user_left_resume(
+            locked,
+            front,
+            self.package,
+            bool(front) and self._is_launcher(front),
+            getattr(self, "_user_left_at", 0.0),
+            last,
+            now,
+        )
 
     def recover_if_needed(self) -> None:
         foreground = self.adb.foreground()

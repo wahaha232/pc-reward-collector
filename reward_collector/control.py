@@ -47,6 +47,10 @@ class Control:
         self._enabled = enabled
         self._paused_seconds = 0.0
         self._status = "執行中"
+        self._pause_reason: str | None = None
+        # Callable(reason, paused_for) -> resume reason / "stop" / None, polled
+        # every second while paused (automatic resume, S20).
+        self.resume_check = None
         self.control_dir = control_dir
         if enabled:
             self._start_keyboard()
@@ -72,6 +76,11 @@ class Control:
             return self._paused_seconds
 
     @property
+    def pause_reason(self) -> str | None:
+        """Source of the current pause (key / window / file / touch / user_left ...)."""
+        return self._pause_reason if self._paused.is_set() else None
+
+    @property
     def status(self) -> str:
         with self._lock:
             return self._status
@@ -88,6 +97,7 @@ class Control:
     def pause(self, source: str = "key") -> None:
         if self._stop.is_set() or self._paused.is_set():
             return
+        self._pause_reason = source
         self._paused.set()
         print("\n[控制] 已暫停：按 R 或控制視窗的「繼續」恢復，S 或「停止」結束", flush=True)
         self._log("paused", source=source)
@@ -95,10 +105,14 @@ class Control:
     def resume(self, source: str = "key") -> None:
         if not self._paused.is_set():
             return
+        reason = self._pause_reason
         self._paused.clear()
+        self._pause_reason = None
         self._remove_file(PAUSE_FILE)
         print("[控制] 繼續執行", flush=True)
         self._log("resumed", source=source)
+        if source.startswith("auto_"):
+            self._log("auto_resumed", reason=source[len("auto_"):], paused_reason=reason)
 
     def stop(self, source: str = "key") -> None:
         if self._stop.is_set():
@@ -114,14 +128,35 @@ class Control:
             raise RunStopped("stopped by user")
         if self._paused.is_set():
             started = time.monotonic()
+            last_check = started
             try:
                 while self._paused.is_set() and not self._stop.is_set():
                     time.sleep(0.2)
+                    now = time.monotonic()
+                    if self.resume_check is not None and now - last_check >= 1.0:
+                        last_check = now
+                        self._poll_resume_check(now - started)
             finally:
                 with self._lock:
                     self._paused_seconds += time.monotonic() - started
             if self._stop.is_set():
                 raise RunStopped("stopped by user")
+
+    def _poll_resume_check(self, paused_for: float) -> None:
+        reason = self._pause_reason
+        if reason is None:
+            return
+        try:
+            answer = self.resume_check(reason, paused_for)
+        except Exception as exc:  # noqa: BLE001 - a failed check keeps the pause
+            self._log("resume_check_error", error=str(exc))
+            return
+        if not answer:
+            return
+        if answer == "stop":
+            self.stop(source="paused_too_long")
+        else:
+            self.resume(source="auto_" + answer)
 
     def close(self) -> None:
         self._stop.set()
