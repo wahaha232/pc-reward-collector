@@ -31,6 +31,7 @@ class ChoiceSheet:
 
 class LineWalkApp(BaseApp):
     key = "linewalk"
+    count_direct_claims = False  # LINE only counts reward dialogs / coin increases
     name = "LINE 散步趣"
     package = "com.linecorp.LGWKTW"
     use_nodes = False
@@ -694,6 +695,7 @@ class LineLotteryApp(LineWalkApp):
     """
 
     key = "linelottery"
+    count_direct_claims = False
     name = "LINE 散步趣［抽抽樂］"
     include_in_all = False
 

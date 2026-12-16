@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from reward_collector.adb import Foreground
 from reward_collector.apps.base import BaseApp
@@ -84,6 +85,12 @@ def run_checkpoint(control: Control, timeout: float = 5.0):
 
 
 class ControlResumeCheckTest(unittest.TestCase):
+    def setUp(self):
+        # CI consoles are cp1252: keep Control's Chinese prints off stdout.
+        patcher = mock.patch("reward_collector.control.print", create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_quiet_resumes_within_three_seconds(self):
         control = Control(enabled=False)
         seen = []

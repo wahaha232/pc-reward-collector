@@ -17,6 +17,13 @@ from ..auto_resume import (
     pause_times_out,
     user_left_resume,
 )
+from ..claim_rules import (
+    REFUSAL_CLOSE_TERMS,
+    find_exact,
+    is_received_sheet,
+    received_sheet_recount,
+    refusal_text,
+)
 from ..close_detection import close_token, is_edge_position, is_store_cta, score_close
 from ..control import Control
 from ..ad_rules import (
@@ -72,6 +79,7 @@ class CollectResult:
     rewards: int = 0
     errors: list[str] = field(default_factory=list)
     skipped_reason: str = ""
+    unconfirmed: int = 0
 
     def as_dict(self) -> dict:
         return {
@@ -84,6 +92,7 @@ class CollectResult:
             "rewards": self.rewards,
             "errors": self.errors,
             "skipped_reason": self.skipped_reason,
+            "unconfirmed": self.unconfirmed,
         }
 
 
@@ -100,6 +109,11 @@ class BaseApp:
     tab_paths: dict[str, tuple[str, ...]] = {}
     tab_scrolls: dict[str, TabScroll] = {}
     alt_chrome_terms: tuple[str, ...] = ()
+    # S23: "完成" of a received sheet, screens that must never be touched, and
+    # whether a reward button that just vanished counts as a collected reward.
+    done_terms: tuple[str, ...] = ()
+    blocker_screens: dict[str, str] = {}
+    count_direct_claims = True
     reward_terms: tuple[str, ...] = ()
     avoid_terms: tuple[str, ...] = ()
     exact_terms: tuple[str, ...] = ()
@@ -894,6 +908,8 @@ class BaseApp:
             return
         result.launched = True
         self.ensure_ready()
+        if self._stop_on_blocker(result, self.capture("blocker_check")):
+            return
         self.dismiss_popups()
 
         attempts: dict[str, int] = {}
@@ -906,6 +922,8 @@ class BaseApp:
             scroll = self.tab_scrolls.get(tab) if tab else None
             if tab:
                 self.open_tab(tab)
+                if self.blocker_screens and self._stop_on_blocker(result, self.capture(f"blocker_{tab}")):
+                    return
                 self.dismiss_popups()
                 if scroll is not None and not scroll.horizontal:
                     self._scroll_to_top()
@@ -1010,12 +1028,19 @@ class BaseApp:
                     if outcome in ("ad_closed", "ad_ended"):
                         result.ads_closed += 1
                     self._after_ad_cleanup()
-                    if outcome in ("ad_closed", "ad_ended") and self._ad_reward_confirmed(
-                        snapshot, f"confirm_{tab or 'home'}_{index}"
-                    ):
-                        self._reward_done(result, "ad")
+                    if outcome in ("ad_closed", "ad_ended"):
+                        if self._ad_reward_confirmed(snapshot, f"confirm_{tab or 'home'}_{index}"):
+                            self._reward_done(result, "ad")
+                        elif self._await_late_confirm(f"late_confirm_{tab or 'home'}_{index}"):
+                            self._reward_done(result, "ad_late_confirm")
+                        else:
+                            outcome = "ad_unconfirmed"
+                            result.unconfirmed += 1
                 elif outcome == "confirmed":
                     self._reward_done(result, "confirmed")
+                elif outcome == "refused":
+                    attempts[key] = self.max_repeat_per_target
+                    continue
                 elif outcome == "info_dialog":
                     info_hits[key] = info_hits.get(key, 0) + 1
                     if info_hits[key] > self.info_dialog_retries:
@@ -1028,6 +1053,27 @@ class BaseApp:
                     continue
                 time.sleep(1.2)
                 after = self._last_after
+                if (
+                    outcome == "changed"
+                    and self.count_direct_claims
+                    and after is not None
+                    and not self._still_offered(candidate, after)
+                    and self._has_app_chrome(after)
+                    and refusal_text(after.ocr.text) is None
+                ):
+                    # The button turned into "已領取" without an ad or dialog: a
+                    # direct claim (AHEALTH "領取 10 點數", 2026-11-12).
+                    self.logger.event("reward_claimed_direct", app=self.key, tab=tab, text=candidate.text)
+                    self._reward_done(result, "claimed")
+                    outcome = "claimed"
+                if self.done_terms:
+                    received = self._close_done_sheet()
+                    recount = received_sheet_recount(outcome) if received else None
+                    if recount == "claimed":
+                        self._reward_done(result, "claimed")
+                    elif recount == "ad_confirmed_late":
+                        result.unconfirmed = max(0, result.unconfirmed - 1)
+                        self._reward_done(result, "ad_sheet_late")
                 if outcome in ("no_change", "changed") and after is not None and self._still_offered(candidate, after):
                     # Ads can take a few seconds to load: look once more before
                     # deciding the tap did nothing.
@@ -1147,6 +1193,15 @@ class BaseApp:
                 self.adb.tap(*confirm.center)
                 time.sleep(1.0)
                 return "confirmed"
+        refused = refusal_text(snapshot.ocr.text)
+        if refused is not None:
+            self.logger.console(f"[{self.name}] App 表示這次沒有獎勵（{refused}），改找下一個按鈕")
+            self.logger.event("reward_refused", app=self.key, text=refused)
+            closer = find_exact(snapshot.ocr.lines, REFUSAL_CLOSE_TERMS)
+            if closer is not None and self._valid_tap_bounds(closer.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
+                self.adb.tap(*closer.center)
+                time.sleep(1.0)
+            return "refused"
         before_text = normalize_loose(before.text)
         after_text = normalize_loose(snapshot.text)
         if before_text and after_text and before_text == after_text:
@@ -1982,6 +2037,69 @@ class BaseApp:
             last,
             now,
         )
+
+    # ------------------------------------- claims, sheets and blockers (S23)
+
+    LATE_CONFIRM_WAIT = 3.0
+    LATE_CONFIRM_POLL = 0.5
+
+    def _blocked(self, snapshot: Snapshot) -> str | None:
+        """Message of a screen that must never be touched (AHEALTH sleep mode)."""
+        if not self.blocker_screens:
+            return None
+        loose = normalize_loose(snapshot.ocr.text)
+        for term, message in self.blocker_screens.items():
+            if term and normalize_loose(term) in loose:
+                self._blocked_term = term
+                return message
+        return None
+
+    def _stop_on_blocker(self, result: CollectResult, snapshot: Snapshot) -> bool:
+        message = self._blocked(snapshot)
+        if message is None:
+            return False
+        self.logger.event("blocker_screen", app=self.key, term=getattr(self, "_blocked_term", ""))
+        self.logger.console(f"[{self.name}] {message}")
+        result.skipped_reason = message
+        return True
+
+    def _close_done_sheet(self) -> bool:
+        """Tap "完成" of a sheet (never "2倍點數"); returns whether it was a received sheet."""
+        if not self.done_terms:
+            return False
+        snapshot = self.capture("done_check")
+        line = find_exact(snapshot.ocr.lines, self.done_terms)
+        if line is None:
+            return False
+        if not self._valid_tap_bounds(line.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
+            return False
+        received = is_received_sheet(l.text for l in snapshot.ocr.lines)
+        self.logger.event("done_sheet", app=self.key, text=line.text, received=received)
+        self.adb.tap(*line.center)
+        time.sleep(1.0)
+        return received
+
+    def _await_late_confirm(self, label: str) -> bool:
+        """A reward dialog that shows up shortly after the ad: confirm it."""
+        waited = 0.0
+        tries = 0
+        while waited < self.LATE_CONFIRM_WAIT:
+            time.sleep(self.LATE_CONFIRM_POLL)
+            waited += self.LATE_CONFIRM_POLL
+            tries += 1
+            snapshot = self.capture(f"{label}_{tries}")
+            if snapshot.foreground.package and snapshot.foreground.package != self.package:
+                continue
+            if not self._looks_like_dialog(snapshot):
+                continue
+            confirm = self._find_dialog_confirm(snapshot)
+            if confirm is None:
+                continue
+            self.logger.event("confirm_reward", app=self.key, text=confirm.text, center=confirm.center, late=True)
+            self.adb.tap(*confirm.center)
+            time.sleep(1.0)
+            return True
+        return False
 
     # ------------------------------------------- sub-pages and scrolling (S22)
 
