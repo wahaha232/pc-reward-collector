@@ -623,6 +623,66 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_apps(args: argparse.Namespace, path: Path | None = None) -> int:
+    """List / add / remove custom apps, hide / show built-in apps (S27)."""
+    from . import custom_apps
+    from .apps import APP_CLASSES
+
+    hidden, apps = custom_apps.load(path)
+    built_in = {cls.key: cls for cls in APP_CLASSES}
+    action = args.apps_command
+    if action == "list":
+        print("內建 App：")
+        for cls in APP_CLASSES:
+            mark = "（已隱藏）" if cls.key in hidden else ""
+            print(f"  {cls.key:12} {cls.name}  {cls.package}{mark}")
+        print("自訂 App：" if apps else "自訂 App：（沒有）")
+        for app in apps:
+            print(f"  [{app.id}] {app.name}  {app.package}  獎勵詞：{'、'.join(app.reward_terms)}")
+        return 0
+    if action == "add":
+        package = (args.package or "").strip()
+        name = (args.name or "").strip() or package
+        if not package:
+            print("[自訂 App] 請提供 --package")
+            return 2
+        taken = {cls.package for cls in APP_CLASSES} | {app.package for app in apps}
+        if package in taken:
+            print(f"[自訂 App] 套件 {package} 已經在清單裡")
+            return 2
+        rewards = custom_apps.split_terms(args.reward) if args.reward else list(custom_apps.DEFAULT_REWARD)
+        avoid = custom_apps.split_terms(args.avoid) if args.avoid else []
+        new_id = max((app.id for app in apps), default=0) + 1
+        apps.append(custom_apps.CustomApp(new_id, name, package, rewards, avoid))
+        custom_apps.save(hidden, apps, path)
+        print(f"[自訂 App] 已新增 [{new_id}] {name}（{package}），獎勵詞：{'、'.join(rewards)}")
+        return 0
+    if action == "remove":
+        remaining = [app for app in apps if app.id != args.id]
+        if len(remaining) == len(apps):
+            print(f"[自訂 App] 找不到 id {args.id}")
+            return 2
+        custom_apps.save(hidden, remaining, path)
+        print(f"[自訂 App] 已刪除 id {args.id}")
+        return 0
+    if action in ("hide", "show"):
+        key = (args.key or "").strip()
+        if key not in built_in:
+            print(f"[自訂 App] {key!r} 不是內建 App（可用：{', '.join(built_in)}）")
+            return 2
+        if action == "hide":
+            hidden.add(key)
+        else:
+            if key not in hidden:
+                print(f"[自訂 App] {key} 沒有被隱藏")
+                return 2
+            hidden.discard(key)
+        custom_apps.save(hidden, apps, path)
+        print(f"[自訂 App] {built_in[key].name} 已{'隱藏' if action == 'hide' else '恢復顯示'}")
+        return 0
+    return 2
+
+
 def send_run_report(logger, summary: dict) -> int:
     """Write <run>/report.md (this run + today's totals) and send it to Telegram."""
     root = getattr(logger, "root", None)
@@ -767,6 +827,22 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(probe)
     probe.add_argument("app", help="hahago / bitwalk / ahealth / walkearn")
     probe.set_defaults(func=cmd_probe)
+
+    apps_parser = sub.add_parser("apps", help="自訂 App：列出／新增／刪除，隱藏或恢復內建 App")
+    apps_sub = apps_parser.add_subparsers(dest="apps_command", required=True)
+    apps_sub.add_parser("list", help="列出內建與自訂 App")
+    apps_add = apps_sub.add_parser("add", help="新增自訂 App")
+    apps_add.add_argument("--name", required=True, help="顯示名稱")
+    apps_add.add_argument("--package", required=True, help="套件名稱，例如 com.example.app")
+    apps_add.add_argument("--reward", help="獎勵詞，用逗號分隔（預設：領取,看廣告,觀看廣告,簽到,免費領取）")
+    apps_add.add_argument("--avoid", help="不要點的詞，用逗號分隔")
+    apps_remove = apps_sub.add_parser("remove", help="刪除自訂 App")
+    apps_remove.add_argument("--id", type=int, required=True)
+    apps_hide = apps_sub.add_parser("hide", help="隱藏內建 App（不在清單與「全部」裡）")
+    apps_hide.add_argument("--key", required=True)
+    apps_show = apps_sub.add_parser("show", help="恢復顯示內建 App")
+    apps_show.add_argument("--key", required=True)
+    apps_parser.set_defaults(func=cmd_apps)
 
     touch_test = sub.add_parser("touch-test", help="測試真人觸控偵測（getevent）")
     add_common(touch_test)

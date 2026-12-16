@@ -949,7 +949,7 @@ class BaseApp:
             return
         result.launched = True
         self.ensure_ready()
-        if self._stop_on_blocker(result, self.capture("blocker_check")):
+        if self.blocker_screens and self._stop_on_blocker(result, self.capture("blocker_check")):
             return
         self.dismiss_popups()
 
