@@ -4,10 +4,11 @@
 操作手機。它不是 Android APK，也不會安裝任何東西到手機；流程是
 「截圖 → OCR/UI 節點辨識 → ADB 點擊 → 關閉廣告」。
 
-目前支援 5 個 App，另有 1 個獨立選項：（LINE 散步趣［抽抽樂］）
+目前支援 6 個內建 App，另有 1 個獨立選項：（LINE 散步趣［抽抽樂］），也可以自己加 App（見「0.3.0 新功能」）。
 
 | App | Package | 目前定位方式 |
 | --- | --- | --- |
+| CASHZINE | `com.sky.sea.cashzine` | Windows OCR；看小說頁用 UI 節點 |
 | HAHAGO | `com.gimmatek.hahago.aha` | Windows OCR（可切換 UI 節點） |
 | BITWALK | `jp.paddleinc.walk` | Windows OCR |
 | AHEALTH | `com.tracerofficial` | Windows OCR |
@@ -15,11 +16,33 @@
 | LINE 散步趣 | `com.linecorp.LGWKTW` | Windows OCR |
 | LINE 散步趣［抽抽樂］（獨立選項，不含在「全部」） | `com.linecorp.LGWKTW` | Windows OCR |
 
-CMD 選單：`5` 是 LINE 散步趣、`6` 是 LINE 散步趣［抽抽樂］，「全部」是 `7`（不含抽抽樂）。
+CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣［抽抽樂］，「全部」是 `8`（不含抽抽樂）。
 命令列用 `--apps linelottery`（或 `抽抽樂`）單獨抽獎；`--apps all` 不含抽抽樂。
 
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
+
+## 0.3.0 新功能（和手機守衛 1.2.64 對齊）
+
+- **新增 App：CASHZINE**：每日簽到、每小時 +60、轉盤、首頁漂浮金幣（含翻倍廣告）、看小說（閱讀頁截圖是全黑的，改讀 UI 節點，**需實機確認**）、短劇、+600×2。加碼廣告最多 90 秒；廣告上疊的 Google Play 小卡會先點 ✕。
+- **AHEALTH**：首頁橫條＋步行＋睡眠（每輪最多 60 個）；「Np 已領取」單只按「完成」；睡眠模式畫面不碰。
+- **HAHAGO**：首頁＋365＋個人→任務（每月任務會往下捲）；灰色（已完成）按鈕與點了沒獎勵的按鈕同一輪不再點。
+- **自訂 App**：`apps list`、`apps add --name 名稱 --package 套件 [--reward "領取,看廣告"] [--avoid ...]`、`apps remove --id N`、`apps hide --key walkearn`、`apps show --key walkearn`（設定存在程式資料夾的 `custom_apps.json`）。
+- **真人觸控**：收取中你碰手機會暫停，放開 5 秒自動繼續；切到其他 App 會讓位，回到原 App 或停在桌面 3 分鐘後自動繼續；自動暫停超過 10 分鐘會停止這次收取。`touch-test` 可以測觸控偵測。
+- **導流判斷**：只有 8 秒內自己點擊後跳出的 App 才算廣告導流；切頁籤後立刻判斷並按返回；備用座標落在廣告字上就不點，導流過一次就停用。
+- `run --dim`：收取期間把手機亮度調到最低，結束（含錯誤、停止）一定還原。
+- `run --scheduled`（排程會自動加上）：等手機解鎖、等手機守衛收完、等 3 分鐘沒人操作才開始，10 分鐘內收過的 App 略過。**舊的排程要重新 `schedule add` 一次才會帶這個參數。**
+- OCR 修正表（`reward_collector/assets/ocr_corrections.tsv`）、紀錄保留 7 天且總量 100 MB、有設定收取數量時單一 App 最多 60 分鐘、「全部」裡前一個 App 要求結束（停止、逾時、抽抽樂票券不足）就不再開下一個。
+
+### 需要實機確認的項目
+
+1. `touch-test`：手指點螢幕會印出「偵測到觸控」。
+2. 收取中碰螢幕會暫停、放開 5 秒自動繼續；切到其他 App 會讓位，回來或停在桌面 3 分鐘會繼續。
+3. AHEALTH 步行／睡眠卡片進得去、橫向列捲得到。
+4. HAHAGO「個人」座標、每月任務頁捲動、灰色按鈕被略過。
+5. CASHZINE 每一步（特別是看小說的節點讀取、Google Play 小卡 ✕、金幣顏色）。
+6. `--dim` 結束後亮度有還原。
+7. 手機守衛收取中，PC 版會拒絕開始。
 
 ## 需求
 
