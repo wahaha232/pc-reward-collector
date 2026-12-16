@@ -1,0 +1,112 @@
+name: Build EXE / Release
+
+# Builds the portable Windows EXE (PyInstaller + adb from Google's platform-tools).
+# - Actions page "Run workflow" (publish = false): build only, download the zip
+#   from the run's artifacts.
+# - publish = true, or pushing a tag v<version>: build, then create the GitHub
+#   Release with the zip. Publishing needs the security scan to pass.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "建立 GitHub Release"
+        type: boolean
+        default: false
+      notes:
+        description: "版本說明"
+        type: string
+        default: ""
+      prerelease:
+        description: "標成測試版（prerelease）"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # 資安檢查：發版前必須通過（只編譯時不擋）
+  security:
+    uses: ./.github/workflows/security.yml
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller>=6.10"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t .
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          version=$(python -c "import reward_collector; print(reward_collector.__version__)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$version" ]]; then
+            echo "tag ${GITHUB_REF#refs/tags/} does not match version $version" >&2
+            exit 1
+          fi
+      - name: Download Android platform-tools (adb)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "platform-tools.zip"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP -Force
+      - name: Build portable EXE
+        shell: pwsh
+        run: ./build_portable.ps1 -PlatformTools (Join-Path $env:RUNNER_TEMP "platform-tools")
+      - name: Name the zip
+        shell: pwsh
+        run: Rename-Item dist/RewardCollector-portable.zip "RewardCollector-portable-v${{ steps.version.outputs.version }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RewardCollector-portable-v${{ steps.version.outputs.version }}
+          path: dist/RewardCollector-portable-v${{ steps.version.outputs.version }}.zip
+          if-no-files-found: error
+
+  release:
+    needs: [security, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 資安關卡
+        if: ${{ needs.security.result != 'success' }}
+        shell: bash
+        run: |
+          echo "Security Scan 沒有通過（${{ needs.security.result }}），不發版" >&2
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: RewardCollector-portable-v${{ needs.build.outputs.version }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" "RewardCollector-portable-v$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes "${NOTES:-v$VERSION}" "${flags[@]}"
