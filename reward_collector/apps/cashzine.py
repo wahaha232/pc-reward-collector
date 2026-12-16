@@ -340,8 +340,241 @@ class CashzineApp(BaseApp):
                 self._cz_close_awarded(f"cz_coin_{found}")
             self._cz_home(f"cz_coin_after_{found}")
 
+    # ------------------------------------------- S33: reading via ui dump
+
+    READING_MAX = 45 * 60
+    READING_STALL = 15 * 60
+    READING_REOPENS = 2
+    NODE_FAIL_LIMIT = 3
+    NODE_SAVE_EVERY = 20
+
+    def _cz_read_nodes(self, label: str):
+        try:
+            xml = self.adb.ui_dump_xml()
+        except AdbError as exc:
+            self.logger.event("ui_dump_error", app=self.key, error=str(exc))
+            return None
+        if not xml:
+            return None
+        try:
+            from ..ui import UiTree
+
+            tree = UiTree.parse(xml)
+        except Exception as exc:  # noqa: BLE001 - malformed dump
+            self.logger.event("ui_dump_parse_error", app=self.key, error=str(exc))
+            return None
+        size = getattr(self, "_node_size", None)
+        if size is None:
+            size = self._node_size = self.adb.screen_size()
+        nodes = rules.lines_from_tree(tree, *size)
+        try:
+            nodes.foreground = self.adb.foreground()
+        except AdbError:
+            from ..adb import Foreground
+
+            nodes.foreground = Foreground("", "")
+        self._node_reads = getattr(self, "_node_reads", 0) + 1
+        if self._node_reads == 1 or self._node_reads % self.NODE_SAVE_EVERY == 0:
+            try:
+                (self.out_dir / f"{label}.ui.xml").write_text(xml, encoding="utf-8")
+            except (OSError, AttributeError):
+                pass
+        self.logger.event("cz_nodes", app=self.key, label=label, lines=len(nodes.ocr.lines))
+        return nodes
+
+    def _cz_on_reader(self, screen) -> bool:
+        activity = getattr(screen.foreground, "activity", "") if screen.foreground is not None else ""
+        return (
+            rules.is_reading_activity(activity)
+            or rules.reader_counter(screen) is not None
+            or rules.reader_claim(screen) is not None
+        )
+
+    def _cz_enter_reader(self, label: str):
+        nodes = self._cz_read_nodes(f"{label}_enter")
+        if nodes is not None and self._cz_on_reader(nodes):
+            return nodes
+        start = rules.start_reading_button(nodes) if nodes is not None else None
+        if start is None:
+            shot = self.capture(f"{label}_enter_shot")
+            start = rules.start_reading_button(shot)
+            if start is None:
+                # Landed on the home page (not FLAG_SECURE): pick a book cover.
+                for cover in rules.book_cover_candidates(shot):
+                    if self._cz_tap(cover, "cz_read_book"):
+                        time.sleep(3.0)
+                        nodes = self._cz_read_nodes(f"{label}_book")
+                        if nodes is not None and self._cz_on_reader(nodes):
+                            return nodes
+                        shot = self.capture(f"{label}_book_shot")
+                        start = rules.start_reading_button(shot)
+                        break
+                else:
+                    self.logger.event("cz_read_no_book", app=self.key)
+                    return None
+        if start is None:
+            self.logger.event("cz_reading_not_open", app=self.key)
+            return None
+        self._cz_tap(start, "cz_start_reading")
+        time.sleep(3.0)
+        nodes = self._cz_read_nodes(f"{label}_reader")
+        if nodes is not None and self._cz_on_reader(nodes):
+            return nodes
+        self.logger.event("cz_reading_not_open", app=self.key)
+        return None
+
     def _step_reading(self) -> None:
-        self._not_ready("reading")
+        state = self._state
+        if state.reading_today() >= rules.READING_DAILY_CAP:
+            self.logger.event("cz_reading_cap_reached", app=self.key, coins=state.reading_today())
+            return
+        if state.done_today("reading"):
+            self.logger.event("cz_reading_all_claimed_skip", app=self.key)
+            return
+        if self._cz_open_offer("cz_read") is None:
+            return
+        found = self._cz_scroll_find("cz_read_find", 6, rules.read_now_button)
+        if found is None:
+            return
+        if not self._cz_tap(found[1], "cz_read_now"):
+            return
+        time.sleep(3.0)
+        if self._cz_enter_reader("cz_read") is None:
+            return
+        start = time.monotonic()
+        paused_mark = self.control.paused_seconds
+        paused_total = 0.0
+        last_progress = start
+        last_coins: int | None = None
+        swipes = node_fails = lost = reopens = 0
+        up = True
+        while True:
+            paused_now = self.control.paused_seconds
+            if paused_now > paused_mark:
+                last_progress += paused_now - paused_mark
+                paused_total += paused_now - paused_mark
+                paused_mark = paused_now
+            now = time.monotonic()
+            if self._limit_reached():
+                break
+            if now - start - paused_total >= self.READING_MAX:
+                self.logger.event("cz_reading_time_cap", app=self.key)
+                break
+            if now - last_progress >= self.READING_STALL:
+                self.logger.event("cz_reading_stalled", app=self.key, swipes=swipes)
+                break
+            w, h = getattr(self, "_node_size", None) or (self.width, self.height)
+            x = int(w * random.uniform(0.35, 0.65))
+            low = int(h * random.uniform(0.58, 0.66))
+            high = int(h * random.uniform(0.34, 0.42))
+            duration = int(random.uniform(280, 520))
+            if up:
+                self.adb.swipe(x, low, x, high, duration)
+            else:
+                self.adb.swipe(x, high, x, low, duration)
+            up = not up
+            swipes += 1
+            self._cz_pause(3.0, 5.0)
+            screen = self._cz_read_nodes(f"cz_read_{swipes}")
+            if screen is None:
+                node_fails += 1
+                if node_fails >= self.NODE_FAIL_LIMIT:
+                    self.logger.console(f"[{self.name}] 閱讀頁讀不到畫面內容，這一步交給手機守衛")
+                    self.logger.event("cz_reading_unavailable", app=self.key, reason="ui_dump_failed")
+                    break
+                continue
+            node_fails = 0
+            if not self._cz_on_reader(screen):
+                lost += 1
+                self.logger.event("cz_reading_lost", app=self.key, count=lost)
+                if rules.awarded(screen):
+                    self._cz_close_awarded(f"cz_read_lost_{swipes}")
+                elif rules.earn_panel(screen):
+                    self.adb.keyevent("BACK")
+                elif self._cz_real_ad(screen):
+                    self.handle_ad(assume_ad=True)
+                elif reopens < self.READING_REOPENS:
+                    reopens += 1
+                    if self._cz_enter_reader(f"cz_read_reopen{reopens}") is not None:
+                        lost = 0
+                if lost >= 3:
+                    break
+                continue
+            coins = rules.reader_coins(screen)
+            plus = rules.reader_plus(screen)
+            if (coins is not None and coins != last_coins) or plus is not None:
+                self.logger.event("cz_read_corner", app=self.key, coins=coins, plus=plus, swipes=swipes)
+                last_progress = time.monotonic()
+                last_coins = coins if coins is not None else last_coins
+            claim = rules.reader_claim(screen)
+            if coins is not None and coins >= rules.READING_DAILY_CAP:
+                self.logger.event("cz_reading_cap_reached", app=self.key, coins=coins)
+                if claim is not None and self._cz_tap(claim, "cz_reader_claim"):
+                    time.sleep(2.0)
+                    self._cz_claim_panel_tiers("cz_read_tier", track="reading")
+                break
+            if claim is not None:
+                last_progress = time.monotonic()
+                if self._cz_tap(claim, "cz_reader_claim"):
+                    time.sleep(2.0)
+                    self._cz_claim_panel_tiers("cz_read_tier", track="reading")
+                if state.done_today("reading") or state.reading_today() >= rules.READING_DAILY_CAP:
+                    break
+        self.logger.event(
+            "cz_reading_done", app=self.key, swipes=swipes, minutes=round((time.monotonic() - start) / 60, 1)
+        )
+
+    def _cz_panel_screen(self, label: str):
+        shot = self.capture(label)
+        if shot.ocr.lines:
+            return shot
+        nodes = self._cz_read_nodes(f"{label}_nodes")
+        return nodes if nodes is not None else shot
+
+    def _cz_count_award(self, award, track: str, kind: str) -> None:
+        if self._result is not None:
+            self._reward_done(self._result, kind)
+        amount = rules.awarded_amount(award)
+        self.logger.event("cz_reward", app=self.key, kind=kind, amount=amount)
+        if amount:
+            if track == "reading":
+                self._state.add_reading(amount)
+            else:
+                self._state.add_shorts(amount)
+
+    def _cz_claim_panel_tiers(self, kind: str, track: str) -> None:
+        screen = None
+        for index in range(6):
+            screen = self._cz_panel_screen(f"{kind}_{index}")
+            if rules.awarded(screen):
+                self._cz_count_award(screen, track, kind)
+                self._cz_after_award(f"{kind}_award_{index}")
+                continue
+            tier = rules.tier_claim(screen)
+            if not rules.earn_panel(screen) and tier is None:
+                if index == 0:
+                    self.logger.event("cz_panel_missing", app=self.key, kind=kind)
+                return
+            if tier is None:
+                self.logger.event("cz_panel_no_tier", app=self.key, kind=kind)
+                if rules.panel_all_claimed(screen):
+                    self._state.mark_done(track)
+                    self.logger.event("cz_done_today", app=self.key, kind=track)
+                break
+            self._cz_pause(0.8, 1.8)
+            self._cz_tap(tier, "cz_tier_claim")
+            time.sleep(2.0)
+            award = self._cz_panel_screen(f"{kind}_{index}_award")
+            if not rules.awarded(award):
+                self.logger.event("cz_tier_no_award", app=self.key, kind=kind)
+                screen = award
+                break
+            self._cz_count_award(award, track, kind)
+            self._cz_after_award(f"cz_tier_award_{index}")
+            screen = None
+        if screen is not None and rules.earn_panel(screen):
+            self.adb.keyevent("BACK")
+            time.sleep(1.5)
 
     def _step_shorts(self) -> None:
         self._not_ready("shorts")

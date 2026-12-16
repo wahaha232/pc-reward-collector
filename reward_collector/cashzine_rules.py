@@ -630,3 +630,31 @@ def find_coins(image_bgr) -> list[Bounds]:
             continue
         coins.append(Bounds(x, y, x + bw, y + bh))
     return sorted(coins, key=lambda b: b.center[1])
+
+
+# ------------------------------------------- node tree as OCR lines (S33)
+
+
+def lines_from_tree(tree, width: int, height: int):
+    """A uiautomator tree as a snapshot-like object for the rules above.
+
+    The reading page is FLAG_SECURE (black screenshot); node text still works.
+    ``foreground`` / ``image`` are filled in by the caller.
+    """
+    from types import SimpleNamespace
+
+    from .ocr import OcrLine
+
+    lines = []
+    for node in getattr(tree, "nodes", []) or []:
+        label = (node.label or "").strip()
+        if not label or node.bounds.area == 0:
+            continue
+        lines.append(OcrLine(text=label, bounds=node.bounds))
+    text = "\n".join(line.text for line in lines)
+    return SimpleNamespace(
+        ocr=SimpleNamespace(lines=lines, width=width, height=height, text=text),
+        foreground=None,
+        image=None,
+        text=text,
+    )
