@@ -283,6 +283,20 @@ def cmd_run(
             stop_log()
 
 
+SEQUENCE_STOP_REASONS = frozenset({"run_timeout", "paused_too_long", "lottery_tickets_low"})
+
+
+def should_start_next(stop_requested: bool, previous: dict | None, keyguard_locked: bool) -> bool:
+    """May "全部" open the next app? (phone 2026-11-21: 結束 still opened the next app)."""
+    if stop_requested or keyguard_locked:
+        return False
+    if previous is None:
+        return True
+    if previous.get("stop_all") or previous.get("skipped_reason") in SEQUENCE_STOP_REASONS:
+        return False
+    return True
+
+
 def _cmd_run(args, logger, control, on_started) -> int:
     adb, device = connect(args, logger)
     app_classes = resolve_apps(args.apps)
@@ -331,8 +345,24 @@ def _cmd_run(args, logger, control, on_started) -> int:
         # A lost connection waits for the phone instead of ending the run.
         adb.reconnect_handler = make_reconnect_handler(control, logger, getattr(device, "model", ""))
     try:
+        previous: dict | None = None
         for app_cls in app_classes:
             app_name = getattr(app_cls, "name", app_cls.__name__)
+            if previous is not None:
+                locked = False
+                try:
+                    locked = bool(adb.is_keyguard_locked())
+                except Exception:  # noqa: BLE001 - unknown lock state does not stop the run
+                    locked = False
+                if not should_start_next(control.stopped, previous, locked):
+                    reason = (
+                        "stop" if control.stopped
+                        else "locked" if locked
+                        else previous.get("skipped_reason") or "stop_all"
+                    )
+                    print(f"[{app_name}] 前一個 App 已要求結束（{reason}），不再開啟後面的 App", flush=True)
+                    logger.event("sequence_stopped", reason=reason, next_app=getattr(app_cls, "key", ""))
+                    break
             remaining = (stop_after - total_rewards) if stop_after else None
             app = None
             try:
@@ -369,7 +399,8 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 )
                 result = partial_result(app, exc) or app_result_error(app_cls, exc)
                 print(f"[{app_name}] 發生未預期錯誤：{exc!r}（詳細內容已寫入 events.jsonl）")
-            results.append(result.as_dict())
+            previous = result.as_dict()
+            results.append(previous)
             print(
                 f"[{app_name}] tapped={len(result.tapped)} ads_closed={result.ads_closed} "
                 f"rewards={result.rewards} candidates={len(result.candidates)} errors={len(result.errors)}"

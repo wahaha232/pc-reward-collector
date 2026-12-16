@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Sequence
 
 from .adb import Adb, Foreground
-from .ocr import OcrResult, run_windows_ocr
+from . import ocr_corrections
+from .ocr import OcrLine, OcrResult, OcrWord, run_windows_ocr
 from .runlog import RunLog
 from .ui import Bounds, UiNode, UiTree
 
@@ -117,6 +118,25 @@ def latest_screenshot() -> Path | None:
         return _latest
 
 
+def correct_ocr(ocr: OcrResult, pairs: list[tuple[str, str]]) -> OcrResult:
+    """OCR result with the correction table applied to every line and word."""
+    if not pairs:
+        return ocr
+    changed = False
+    lines = []
+    for line in ocr.lines:
+        text = ocr_corrections.apply(line.text, pairs)
+        words = tuple(
+            OcrWord(text=ocr_corrections.apply(word.text, pairs), bounds=word.bounds) for word in line.words
+        )
+        if text != line.text or any(a.text != b.text for a, b in zip(words, line.words)):
+            changed = True
+        lines.append(OcrLine(text=text, bounds=line.bounds, words=words))
+    if not changed:
+        return ocr
+    return OcrResult(width=ocr.width, height=ocr.height, lines=lines, engine=ocr.engine)
+
+
 def capture(
     adb: Adb,
     out_dir: Path,
@@ -133,6 +153,8 @@ def capture(
     image = adb.screenshot(out_dir / f"{safe_label}.png")
     _set_latest(image)
     ocr = run_windows_ocr(image, scale=ocr_scale)
+    raw_ocr = ocr
+    ocr = correct_ocr(raw_ocr, ocr_corrections.load())
     payload = {
         "engine": ocr.engine,
         "width": ocr.width,
@@ -155,9 +177,14 @@ def capture(
                     for word in line.words
                 ],
             }
-            for line in ocr.lines
+            for line in raw_ocr.lines
         ],
     }
+    if ocr is not raw_ocr:
+        # The file keeps what OCR read; "corrected" shows what the run used.
+        for entry, fixed in zip(payload["lines"], ocr.lines):
+            if fixed.text != entry["text"]:
+                entry["corrected"] = fixed.text
     logger.write_json(out_dir / f"{safe_label}.ocr.json", payload)
 
     tree: UiTree | None = None

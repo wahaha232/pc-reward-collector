@@ -10,11 +10,25 @@ from typing import Any
 RUN_DIR_PREFIXES = ("run_", "scan_", "doctor_", "probe_")
 
 
-def prune_old_runs(runtime: Path, days: float = 7, now: float | None = None) -> tuple[int, int]:
-    """Delete run folders under `runtime` not modified for `days` days.
+MAX_RUNS_BYTES = 100 * 1024 * 1024
+
+
+def _folder_size(folder: Path) -> int:
+    return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+
+
+def prune_old_runs(
+    runtime: Path,
+    days: float = 7,
+    now: float | None = None,
+    max_bytes: int | None = MAX_RUNS_BYTES,
+) -> tuple[int, int]:
+    """Delete run folders under `runtime` older than `days`, then the oldest ones
+    until the rest fit in `max_bytes` (phone: 7 days and 100 MB).
 
     Only folders the collector creates (run_/scan_/doctor_/probe_ prefixes) are
-    touched. Returns (folders removed, bytes freed).
+    touched, and the newest one (maybe the run in progress) is always kept.
+    Returns (folders removed, bytes freed).
     """
     import shutil
 
@@ -22,18 +36,34 @@ def prune_old_runs(runtime: Path, days: float = 7, now: float | None = None) -> 
         return 0, 0
     cutoff = (time.time() if now is None else now) - days * 86400
     removed = freed = 0
+    kept: list[tuple[float, int, Path]] = []
     for folder in runtime.iterdir():
         if not folder.is_dir() or not folder.name.startswith(RUN_DIR_PREFIXES):
             continue
         try:
-            if folder.stat().st_mtime >= cutoff:
+            mtime = folder.stat().st_mtime
+            size = _folder_size(folder)
+            if mtime >= cutoff:
+                kept.append((mtime, size, folder))
                 continue
-            size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
             shutil.rmtree(folder)
         except OSError:
             continue
         removed += 1
         freed += size
+    if max_bytes is not None:
+        kept.sort()
+        total = sum(size for _, size, _ in kept)
+        for _, size, folder in kept[:-1]:  # never the newest
+            if total <= max_bytes:
+                break
+            try:
+                shutil.rmtree(folder)
+            except OSError:
+                continue
+            total -= size
+            removed += 1
+            freed += size
     return removed, freed
 
 

@@ -482,6 +482,12 @@ class LineWalkApp(BaseApp):
                 reason = "一般抽獎券不足 5 張" if counts.get("normal") == 0 else "沒有可抽的選項"
                 self.logger.console(f"[{self.name}] {reason}，抽抽樂結束（共抽 {draws} 次）")
                 self.logger.event("lottery_done", app=self.key, reason=reason, draws=draws, counts=counts)
+                if counts.get("normal") == 0:
+                    # Phone rule (S35): tickets low ends the whole sequence, back to home.
+                    result.skipped_reason = "lottery_tickets_low"
+                    result.stop_all = True
+                    self.logger.event("lottery_tickets_low", app=self.key, draws=draws)
+                    self.adb.keyevent("HOME")
                 break
             cooldowns = self._lottery_cooldowns(snapshot)
             waiting = {k: t for k, t in cooldowns.items() if k not in buttons}
@@ -634,6 +640,28 @@ class LineWalkApp(BaseApp):
         super().ensure_ready()
 
     def open_tab(self, tab: str) -> bool:
+        opened = self._open_tab_once(tab)
+        if opened:
+            return True
+        # Stuck on another bottom tab (精選 survey page): tap 集點 first, then retry once.
+        snapshot = self.capture(f"tab_{tab}_points")
+        _, height = self._dims(snapshot)
+        points = next(
+            (
+                line for line in snapshot.ocr.lines
+                if normalize_loose(line.text) == "集點" and line.bounds.y1 >= height * 0.85
+            ),
+            None,
+        )
+        if points is None:
+            return False
+        self.logger.event("line_points_tab", app=self.key, tab=tab, center=points.center)
+        if not self._tap_checked(points.center, "集點", "tab"):
+            return False
+        time.sleep(2.0)
+        return self._open_tab_once(tab)
+
+    def _open_tab_once(self, tab: str) -> bool:
         self._current_tab = tab
         snapshot = self.capture(f"tab_{tab}_overlay")
         if self._clear_overlays(snapshot):

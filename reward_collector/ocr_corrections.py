@@ -1,0 +1,47 @@
+"""OCR misreading fixes (phone ocr_corrections.tsv, 2026-11-16, S35).
+
+OCR read "禮物卡" as "搜物卡" / "澧物卡", so the avoid word stopped working.
+Pairs are phrases, not single characters; longer phrases are replaced first.
+Only OCR text is corrected (node text is exact).
+"""
+from __future__ import annotations
+
+from .paths import resource_root
+
+_CACHE: list[tuple[str, str]] | None = None
+
+
+def parse(text: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        wrong, right = parts[0].strip(), parts[1].strip()
+        if not wrong or not right or wrong == right:
+            continue
+        pairs.append((wrong, right))
+    return sorted(pairs, key=lambda pair: len(pair[0]), reverse=True)
+
+
+def apply(text: str, pairs: list[tuple[str, str]]) -> str:
+    for wrong, right in pairs:
+        if wrong in text:
+            text = text.replace(wrong, right)
+    return text
+
+
+def load() -> list[tuple[str, str]]:
+    global _CACHE
+    if _CACHE is None:
+        path = resource_root() / "reward_collector" / "assets" / "ocr_corrections.tsv"
+        if not path.exists():
+            path = resource_root() / "assets" / "ocr_corrections.tsv"
+        try:
+            _CACHE = parse(path.read_text(encoding="utf-8-sig"))
+        except OSError:
+            _CACHE = []
+    return _CACHE

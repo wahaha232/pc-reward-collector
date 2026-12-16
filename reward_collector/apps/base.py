@@ -69,6 +69,10 @@ class RewardTargetReached(Exception):
     """Raised inside collect() once --stop-after rewards have been collected."""
 
 
+class RunTimeout(Exception):
+    """One app ran longer than MAX_RUN_SECONDS with a reward target set (S35)."""
+
+
 @dataclass
 class CollectResult:
     app: str
@@ -81,6 +85,7 @@ class CollectResult:
     errors: list[str] = field(default_factory=list)
     skipped_reason: str = ""
     unconfirmed: int = 0
+    stop_all: bool = False  # do not open the next app (S35)
 
     def as_dict(self) -> dict:
         return {
@@ -94,6 +99,7 @@ class CollectResult:
             "errors": self.errors,
             "skipped_reason": self.skipped_reason,
             "unconfirmed": self.unconfirmed,
+            "stop_all": self.stop_all,
         }
 
 
@@ -309,9 +315,26 @@ class BaseApp:
         else:  # simple test doubles
             self.adb.wake()
 
+    MAX_RUN_SECONDS = 3600
+
+    def _check_run_time(self) -> None:
+        """With a reward target, one app runs at most an hour (pauses not counted)."""
+        started = getattr(self, "_run_started", None)
+        if started is None or not getattr(self, "_reward_target", None):
+            return
+        paused = getattr(self.control, "paused_seconds", 0.0) - getattr(self, "_run_paused_base", 0.0)
+        elapsed = time.monotonic() - started - paused
+        if elapsed > self.MAX_RUN_SECONDS:
+            self.logger.event("run_timeout", app=self.key, seconds=round(elapsed))
+            result = getattr(self, "last_result", None)
+            if result is not None:
+                result.stop_all = True
+            raise RunTimeout
+
     def capture(self, label: str) -> Snapshot:
         self._check_user_touch()
         self.control.checkpoint()
+        self._check_run_time()
         paused = getattr(self.control, "paused_seconds", 0.0)
         if paused > getattr(self, "_paused_seen", 0.0):
             # Back from a pause: the screen may have turned off or locked meanwhile.
@@ -891,12 +914,20 @@ class BaseApp:
         # Kept on the app so a stop / error / Ctrl+C can still report what was collected.
         self.last_result = result
         self._reward_target = stop_after if stop_after and stop_after > 0 else None
+        self._run_started = time.monotonic()
+        self._run_paused_base = getattr(self.control, "paused_seconds", 0.0)
         try:
             self._collect_tabs(result, dry_run, max_rewards)
         except RewardTargetReached:
             self.logger.console(f"[{self.name}] 已收滿 {result.rewards} 個獎勵，停止")
             self.logger.event("reward_target_reached", app=self.key, rewards=result.rewards)
             result.skipped_reason = ""
+        except RunTimeout:
+            self.logger.console(f"[{self.name}] 這個 App 已跑超過 {self.MAX_RUN_SECONDS // 60} 分鐘，停止")
+            result.skipped_reason = "run_timeout"
+            result.stop_all = True
+        finally:
+            self._run_started = None
         return result
 
     no_candidate_retries = 2
