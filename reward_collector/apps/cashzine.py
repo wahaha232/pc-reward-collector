@@ -576,11 +576,169 @@ class CashzineApp(BaseApp):
             self.adb.keyevent("BACK")
             time.sleep(1.5)
 
+    # ------------------------------------------- S34: shorts and +600 cards
+
+    SHORTS_MAX = 30 * 60
+    SHORTS_PANEL_OPENS = 5
+    SHORTS_REPLAYS = 3
+    SHORTS_WATCH = (12.0, 25.0)
+
+    def _screen_text(self, screen) -> str:
+        return " ".join(line.text for line in screen.ocr.lines)[:1500]
+
+    def _cz_shorts_play(self, label: str) -> bool:
+        listing = self.capture(f"{label}_list")
+        candidates = rules.shorts_play_candidates(listing)
+        if not candidates:
+            self.logger.event("cz_shorts_list_screen", app=self.key, text=self._screen_text(listing))
+            return False
+        for candidate in candidates:
+            if self._cz_tap(candidate, "cz_shorts_play"):
+                break
+        else:
+            self.logger.event("cz_shorts_not_playing", app=self.key)
+            return False
+        time.sleep(4.0)
+        player = self.capture(f"{label}_player")
+        if rules.on_shorts_list(player):
+            self.logger.event("cz_shorts_not_playing", app=self.key)
+            return False
+        if not getattr(self, "_player_logged", False):
+            self._player_logged = True
+            self.logger.event("cz_shorts_player_screen", app=self.key, text=self._screen_text(player))
+        return True
+
     def _step_shorts(self) -> None:
-        self._not_ready("shorts")
+        state = self._state
+        if state.shorts_today() >= rules.SHORTS_DAILY_CAP:
+            self.logger.event("cz_shorts_cap_reached", app=self.key, coins=state.shorts_today())
+            return
+        if state.done_today("shorts"):
+            self.logger.event("cz_shorts_all_claimed_skip", app=self.key)
+            return
+        if self._cz_open_offer("cz_shorts") is None:
+            return
+        found = self._cz_scroll_find("cz_shorts_find", 6, rules.shorts_entry)
+        if found is None:
+            return
+        if not self._cz_tap(found[1], "cz_shorts_entry"):
+            return
+        time.sleep(3.0)
+        if not self._cz_shorts_play("cz_shorts_open"):
+            return
+        start = time.monotonic()
+        paused_mark = self.control.paused_seconds
+        paused_total = 0.0
+        videos = panel_opens = lost = 0
+        while True:
+            paused_now = self.control.paused_seconds
+            if paused_now > paused_mark:
+                paused_total += paused_now - paused_mark
+                paused_mark = paused_now
+            if self._limit_reached() or state.shorts_today() >= rules.SHORTS_DAILY_CAP or state.done_today("shorts"):
+                break
+            if time.monotonic() - start - paused_total >= self.SHORTS_MAX:
+                self.logger.event("cz_shorts_time_cap", app=self.key)
+                break
+            self._cz_pause(*self.SHORTS_WATCH)
+            screen = self.capture(f"cz_shorts_{videos}")
+            if rules.awarded(screen):
+                self._cz_count_award(screen, "shorts", "cz_shorts")
+                self._cz_after_award(f"cz_shorts_award_{videos}")
+                continue
+            if self._cz_close_no_video(screen, "cz_shorts"):
+                continue
+            claim = rules.shorts_claim(screen)
+            if claim is not None:
+                self._cz_tap(claim, "cz_shorts_claim")
+                time.sleep(2.0)
+                after = self.capture(f"cz_shorts_claim_{videos}")
+                if rules.awarded(after):
+                    self._cz_count_award(after, "shorts", "cz_shorts")
+                    self._cz_after_award(f"cz_shorts_claim_award_{videos}")
+                elif rules.earn_panel(after) or rules.tier_claim(after) is not None:
+                    self._cz_claim_panel_tiers("cz_shorts_tier", track="shorts")
+                else:
+                    self.logger.event("cz_shorts_claim_no_award", app=self.key)
+                    self.adb.keyevent("BACK")
+                continue
+            if rules.earn_panel(screen):
+                panel_opens += 1
+                self.logger.event("cz_shorts_panel_open", app=self.key, count=panel_opens)
+                if panel_opens > self.SHORTS_PANEL_OPENS:
+                    break
+                self._cz_claim_panel_tiers("cz_shorts_tier", track="shorts")
+                continue
+            if self._cz_real_ad(screen):
+                self.handle_ad(assume_ad=True)
+                continue
+            on_offer = rules.on_offer_page(screen)
+            if on_offer or rules.on_shorts_list(screen):
+                lost += 1
+                self.logger.event("cz_shorts_lost", app=self.key, count=lost, offer=on_offer)
+                if lost > self.SHORTS_REPLAYS or on_offer:
+                    break
+                if not self._cz_shorts_play(f"cz_shorts_replay{lost}"):
+                    break
+                continue
+            w, h = self._dims(screen)
+            x = int(w * random.uniform(0.40, 0.60))
+            self.adb.swipe(
+                x, int(h * random.uniform(0.70, 0.78)), x, int(h * random.uniform(0.22, 0.30)),
+                int(random.uniform(250, 450)),
+            )
+            videos += 1
+            if videos % 10 == 0:
+                self.logger.event("cz_shorts_screen", app=self.key, videos=videos, text=self._screen_text(screen))
+        self.logger.event(
+            "cz_shorts_done", app=self.key, videos=videos, minutes=round((time.monotonic() - start) / 60, 1)
+        )
 
     def _step_extra(self) -> None:
-        self._not_ready("extra")
+        if self._videos_out():
+            self.logger.event("cz_skip_no_video", app=self.key, step="extra")
+            return
+        if self._cz_open_offer("cz_extra") is None:
+            return
+        seen: set[str] = set()
+        cards_seen = 0
+        for page in range(7):
+            screen = self.capture(f"cz_extra_p{page}")
+            reopened = False
+            for card in rules.extra_cards(screen):
+                kind = card["kind"]
+                if kind in seen:
+                    continue
+                cards_seen += 1
+                button = card["button"]
+                self.logger.event(
+                    "cz_extra_card", app=self.key, kind=kind, saved=card["saved"], total=card["total"],
+                    button=button.text if button else None, row=card["row"],
+                )
+                if card["saved"] <= 0:
+                    continue
+                if button is None:
+                    self.logger.event("cz_extra_no_button", app=self.key, kind=kind)
+                    continue
+                seen.add(kind)
+                if self._cz_tap(button, "cz_extra_claim"):
+                    self._cz_ad_reward(f"cz_extra_{kind}", screen, depth=1, extra=True)
+                if {"reading", "shorts"} <= seen:
+                    break
+                if self._cz_open_offer("cz_extra_again") is None:
+                    self.logger.event("cz_extra_done", app=self.key, cards=cards_seen)
+                    return
+                reopened = True
+                break
+            if {"reading", "shorts"} <= seen:
+                break
+            if reopened:
+                continue
+            w, h = self._dims(screen)
+            x = int(w * random.uniform(0.55, 0.75))
+            self.adb.swipe(x, int(h * 0.70), x, int(h * 0.40), 450)
+            self._cz_pause(1.2, 1.8)
+        self.logger.event("cz_extra_done", app=self.key, cards=cards_seen)
 
     # ----------------------------------------------------------- ad hooks
 
