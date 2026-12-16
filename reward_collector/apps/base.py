@@ -45,6 +45,18 @@ from ..vision import find_corner_buttons, find_next_arrows, find_template, find_
 AD_OUTCOMES = frozenset({"ad_closed", "ad_ended", "ad_timeout"})
 
 
+@dataclass(frozen=True)
+class TabScroll:
+    """How to scroll a tab's page to find more reward buttons (S22)."""
+
+    pages: int
+    horizontal: bool = False
+    at_y: float = 0.5
+
+
+MAX_SUB_PAGE_REOPENS = 2
+
+
 class RewardTargetReached(Exception):
     """Raised inside collect() once --stop-after rewards have been collected."""
 
@@ -83,6 +95,11 @@ class BaseApp:
     use_nodes = False
     collection_tabs: tuple[str, ...] = ()
     tab_points: dict[str, tuple[int, int]] = {}
+    # Multi-step tabs ({"步行": ("首頁", "步行")}), page scrolling and words only
+    # a sub-page (no bottom tab bar) shows (S22).
+    tab_paths: dict[str, tuple[str, ...]] = {}
+    tab_scrolls: dict[str, TabScroll] = {}
+    alt_chrome_terms: tuple[str, ...] = ()
     reward_terms: tuple[str, ...] = ()
     avoid_terms: tuple[str, ...] = ()
     exact_terms: tuple[str, ...] = ()
@@ -430,6 +447,24 @@ class BaseApp:
             time.sleep(1.5)
 
     def open_tab(self, tab: str) -> bool:
+        if self.alt_chrome_terms:
+            where = self.capture(f"tab_{tab}_where")
+            if self._on_sub_page(where):
+                # A sub-page has no bottom tab bar to tap: go back first.
+                self.logger.event("leave_sub_page", app=self.key, tab=tab)
+                self.adb.keyevent("BACK")
+                time.sleep(1.5)
+        path = self.tab_paths.get(tab)
+        if not path:
+            return self._open_tab_step(tab)
+        for step in path:
+            if not self._open_tab_step(step):
+                self.logger.event("tab_path_failed", app=self.key, tab=tab, step=step)
+                return False
+        time.sleep(1.2)
+        return True
+
+    def _open_tab_step(self, tab: str) -> bool:
         snapshot = self.capture(f"tab_{tab}_before")
         target = snapshot.find([tab], avoid=(), prefer_nodes=self.use_nodes)
         fallback = False
@@ -868,15 +903,37 @@ class BaseApp:
         self.ad_trapped = False
         self._fallback_disabled = set()
         for tab in self.collection_tabs or ("",):
+            scroll = self.tab_scrolls.get(tab) if tab else None
             if tab:
                 self.open_tab(tab)
                 self.dismiss_popups()
-            for index in range(limit):
+                if scroll is not None and not scroll.horizontal:
+                    self._scroll_to_top()
+            scrolled = 0
+            sub_reopens = 0
+            extra = 0  # scroll passes do not use up a collection attempt
+            index = -1
+            rewards_seen = result.rewards
+            while True:
+                index += 1
+                if index >= limit + extra:
+                    break
+                if result.rewards > rewards_seen:
+                    # A reward may reveal new buttons on pages already scrolled past.
+                    rewards_seen = result.rewards
+                    scrolled = 0
                 snapshot = self.capture(f"collect_{tab or 'home'}_{index}")
                 checked = self._ensure_target_front(snapshot, f"collect_{tab or 'home'}_{index}")
                 if checked is None:
                     break
                 snapshot = checked
+                if tab in self.tab_paths and self.alt_chrome_terms and not self._on_sub_page(snapshot):
+                    sub_reopens += 1
+                    self.logger.event("sub_page_lost", app=self.key, tab=tab, count=sub_reopens)
+                    if sub_reopens > MAX_SUB_PAGE_REOPENS or not self.open_tab(tab):
+                        break
+                    extra += 1
+                    continue
                 candidate = self._pick_reward(snapshot, attempts)
                 retries = 0
                 while candidate is None and retries < self.no_candidate_retries:
@@ -891,6 +948,13 @@ class BaseApp:
                 if self.ad_trapped:
                     result.skipped_reason = "ad could not be closed (left to the user)"
                     return
+                if candidate is None and scroll is not None and scrolled < scroll.pages:
+                    scrolled += 1
+                    self.logger.event("scroll_more", app=self.key, tab=tab, page=scrolled)
+                    self._scroll_page(scroll, snapshot)
+                    time.sleep(1.2)
+                    extra += 1
+                    continue
                 if candidate is None:
                     result.skipped_reason = result.skipped_reason or "no reward candidate on screen"
                     self.logger.event(
@@ -1096,7 +1160,11 @@ class BaseApp:
     chrome_band = 0.82
     chrome_min_terms = 2
 
-    def _has_app_chrome(self, snapshot: Snapshot) -> bool:
+    def _has_app_chrome(self, snapshot: Snapshot, include_alt: bool = True) -> bool:
+        if include_alt and self.alt_chrome_terms:
+            loose = normalize_loose(snapshot.ocr.text)
+            if any(normalize_loose(term) in loose for term in self.alt_chrome_terms if term):
+                return True
         if not self.chrome_terms:
             return True
         _, height = self._dims(snapshot)
@@ -1914,6 +1982,36 @@ class BaseApp:
             last,
             now,
         )
+
+    # ------------------------------------------- sub-pages and scrolling (S22)
+
+    def _on_sub_page(self, snapshot: Snapshot) -> bool:
+        """On one of the app's sub-pages (alt words shown, no bottom tab bar)."""
+        if not self.alt_chrome_terms:
+            return False
+        loose = normalize_loose(snapshot.ocr.text)
+        if not any(normalize_loose(term) in loose for term in self.alt_chrome_terms if term):
+            return False
+        if not self.chrome_terms:
+            return True
+        return not self._has_app_chrome(snapshot, include_alt=False)
+
+    def _scroll_page(self, spec: TabScroll, snapshot: Snapshot | None) -> None:
+        width, height = self._dims(snapshot)
+        if spec.horizontal:
+            y = int(height * spec.at_y)
+            self.adb.swipe(int(width * 0.85), y, int(width * 0.15), y, 400)
+        else:
+            x = int(width * 0.7)
+            self.adb.swipe(x, int(height * 0.72), x, int(height * 0.32), 400)
+
+    def _scroll_to_top(self) -> None:
+        width, height = self.width, self.height
+        x = int(width * 0.7)
+        for _ in range(6):
+            self.adb.swipe(x, int(height * 0.3), x, int(height * 0.8), 300)
+            time.sleep(0.35)
+        time.sleep(0.8)
 
     def recover_if_needed(self) -> None:
         foreground = self.adb.foreground()
