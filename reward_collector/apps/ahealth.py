@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .base import BaseApp
+from .base import BaseApp, TabScroll
 
 
 class AHealthApp(BaseApp):
@@ -8,16 +8,29 @@ class AHealthApp(BaseApp):
     name = "AHEALTH"
     package = "com.tracerofficial"
     use_nodes = False
-    collection_tabs = ("首頁",)
+    # Home strip + walk + sleep like the phone guard 1.2.64 (user 2026-11-14 / 11-25).
+    collection_tabs = ("首頁", "步行", "睡眠")
     tab_points = {
         "首頁": (150, 2550),
         "福利": (720, 2550),
     }
+    tab_paths = {"步行": ("首頁", "步行"), "睡眠": ("首頁", "睡眠")}
+    # Never scroll the home page down: "更多健康習慣" starts exercise tracking.
+    tab_scrolls = {
+        "首頁": TabScroll(pages=6, horizontal=True, at_y=0.75),
+        "步行": TabScroll(pages=6, horizontal=True, at_y=0.36),
+        "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
+    }
+    alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告")
+    done_terms = ("完成",)
+    blocker_screens = {"睡眠模式已開啟": "AHEALTH 睡眠模式中，請手動按「我醒了」"}
     reward_terms = (
         "領取",
         "簽到",
         "每日簽到",
+        "獲得更多積分",
     )
+    ad_button_words = ("廣告", "影片", "watch", "video", "獲得更多積分")
     avoid_terms = (
         "已領取",
         "已完成",
@@ -32,7 +45,7 @@ class AHealthApp(BaseApp):
         "返回",
         "兌換",
         "購買",
-        "更多",
+        "更多健康習慣",
         "設定",
         "分享",
         "邀請",
@@ -48,9 +61,20 @@ class AHealthApp(BaseApp):
         "培育植物",
         "立即下載",
         "安裝",
+        "領取步數點數",
+        "步數點數",
+        "2倍點數",
+        "倍點數",
+        "觀看廣告",
+        "短片",
+        "短影音",
+        "影音",
+        "觀看",
+        "看影片",
     )
     chrome_terms = ("首頁", "健康年齡", "福利", "禮物商店")
     page_markers = ("付款記錄", "瀏覽遊戲", "玩遊戲賺取點數")
     ad_min_watch = 5.0
     ad_timeout = 60.0
-    max_rewards = 3
+    max_rewards = 60
+    max_repeat_per_target = 2
