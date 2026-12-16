@@ -583,3 +583,50 @@ def panel_all_claimed(snapshot) -> bool:
     if re.search(r"toclaim(?!all)", _full(snapshot)):
         return False
     return len(_lines(snapshot)) >= 8
+
+
+# --------------------------------------------------- home coins (S32)
+
+COIN_MIN = 88
+COIN_MAX = 204
+
+
+def find_coins(image_bgr) -> list[Bounds]:
+    """Floating gold coins on the home page (phone rule, 2026-11-18: 8 coins, 0 false hits).
+
+    Full-resolution image with a 9x9 closing (the phone samples every 4 px and
+    uses 3x3, about the same 9 px).
+    """
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return []
+    if image_bgr is None or getattr(image_bgr, "ndim", 0) != 3:
+        return []
+    h, w = image_bgr.shape[:2]
+    if h < COIN_MIN or w < COIN_MIN:
+        return []
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (18, 120, 200), (35, 255, 255))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+    coins: list[Bounds] = []
+    for index in range(1, count):
+        x, y, bw, bh, area = (int(v) for v in stats[index])
+        if not (COIN_MIN <= bw <= COIN_MAX and COIN_MIN <= bh <= COIN_MAX):
+            continue
+        if not 0.8 <= bw / bh <= 1.25:
+            continue
+        if area / float(bw * bh) <= 0.6:
+            continue
+        # Solid coin: the middle third must be gold too (the hollow "0" of "$500" is a ring).
+        cx1, cy1 = x + bw // 3, y + bh // 3
+        middle = labels[cy1:y + 2 * bh // 3, cx1:x + 2 * bw // 3] == index
+        if middle.size == 0 or middle.mean() < 0.5:
+            continue
+        cy = y + bh / 2
+        if not h * 0.08 <= cy <= h * 0.87:
+            continue
+        coins.append(Bounds(x, y, x + bw, y + bh))
+    return sorted(coins, key=lambda b: b.center[1])

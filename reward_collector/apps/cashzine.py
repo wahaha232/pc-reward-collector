@@ -281,8 +281,64 @@ class CashzineApp(BaseApp):
                 else:
                     break
 
+    # ------------------------------------------------------ S32: home coins
+
+    COINS_MAX = 12
+
+    def _read_bgr(self, image):
+        try:
+            import cv2
+        except ImportError:
+            return None
+        return cv2.imread(str(image))
+
     def _step_coins(self) -> None:
-        self._not_ready("coins")
+        if not self._cz_home("cz_coins"):
+            return
+        found = 0
+        misses = 0
+        tried: list[tuple[int, int]] = []
+        while found < self.COINS_MAX and not self._limit_reached():
+            snapshot = self._cz_screen("cz_coins_scan")
+            if snapshot is None or rules.awarded(snapshot):
+                misses += 1
+                if misses >= 3 or not self._cz_home("cz_coins_retry"):
+                    break
+                continue
+            coins = rules.find_coins(self._read_bgr(snapshot.image))
+            coin = next(
+                (
+                    c for c in coins
+                    if not any(abs(c.center[0] - x) < 80 and abs(c.center[1] - y) < 80 for x, y in tried)
+                ),
+                None,
+            )
+            if coin is None:
+                break
+            tried.append(coin.center)
+            self._cz_pause(1.0, 2.5)
+            self._cz_tap(Target(text="[coin]", bounds=coin, score=100, source="coin"), "cz_coin_tap")
+            time.sleep(2.0)
+            award = self.capture(f"cz_coin_award_{len(tried)}")
+            if not rules.awarded(award):
+                self.logger.event("cz_coin_no_award", app=self.key, center=coin.center)
+                misses += 1
+                if misses >= 3:
+                    break
+                self._cz_home(f"cz_coin_miss_{len(tried)}")
+                continue
+            found += 1
+            misses = 0
+            self.logger.event("cz_reward", app=self.key, kind="cz_coin", amount=rules.awarded_amount(award))
+            if self._result is not None:
+                self._reward_done(self._result, "cz_coin")
+            double = rules.double_button(award)
+            if double is not None and not self._videos_out():
+                if self._cz_tap(double, "cz_coin_double"):
+                    self._cz_ad_reward(f"cz_coin_double_{found}", award, depth=1, extra=True)
+            else:
+                self._cz_close_awarded(f"cz_coin_{found}")
+            self._cz_home(f"cz_coin_after_{found}")
 
     def _step_reading(self) -> None:
         self._not_ready("reading")
