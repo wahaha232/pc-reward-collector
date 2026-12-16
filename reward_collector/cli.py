@@ -297,9 +297,79 @@ def should_start_next(stop_requested: bool, previous: dict | None, keyguard_lock
     return True
 
 
+SCHEDULED_WAIT_MAX = 30 * 60
+SCHEDULED_LOCK_POLL = 30
+GUARD_BUSY_POLL = 60
+SCHEDULED_IDLE_SECONDS = 180
+
+
+def _wait_scheduled_unlock(adb, logger) -> bool:
+    waited = 0
+    while True:
+        try:
+            locked = bool(adb.is_keyguard_locked())
+        except Exception:  # noqa: BLE001
+            locked = False
+        if not locked:
+            return True
+        if waited >= SCHEDULED_WAIT_MAX:
+            logger.event("scheduled_locked_timeout", waited=waited)
+            return False
+        if waited == 0:
+            print("[排程] 手機鎖著，等你解鎖（最多 30 分鐘）", flush=True)
+        time.sleep(SCHEDULED_LOCK_POLL)
+        waited += SCHEDULED_LOCK_POLL
+
+
+def _wait_guard_idle(adb, logger, scheduled: bool) -> bool:
+    from .guard_coexist import guard_collecting
+
+    if not guard_collecting(adb):
+        return True
+    print("手機守衛正在收取，PC 版不開始（避免兩邊搶畫面）", flush=True)
+    logger.event("guard_busy", scheduled=scheduled)
+    if not scheduled:
+        return False
+    waited = 0
+    while waited < SCHEDULED_WAIT_MAX:
+        time.sleep(GUARD_BUSY_POLL)
+        waited += GUARD_BUSY_POLL
+        if not guard_collecting(adb):
+            return True
+    logger.event("guard_busy_timeout", waited=waited)
+    return False
+
+
+def _wait_phone_idle(monitor, logger) -> bool:
+    """Scheduled runs start only after 3 minutes without a touch (max 30 minutes)."""
+    if not getattr(monitor, "available", False):
+        logger.event("scheduled_no_touch_check")
+        return True
+    started = time.monotonic()
+    told = False
+    while True:
+        now = time.monotonic()
+        last = getattr(monitor, "last_touch_at", 0.0) or 0.0
+        quiet_since = last if last > started else started
+        if now - quiet_since >= SCHEDULED_IDLE_SECONDS:
+            return True
+        if now - started >= SCHEDULED_WAIT_MAX:
+            logger.event("scheduled_busy_timeout")
+            return False
+        if not told:
+            told = True
+            print("[排程] 等手機 3 分鐘沒人操作後才開始", flush=True)
+        time.sleep(5)
+
+
 def _cmd_run(args, logger, control, on_started) -> int:
     adb, device = connect(args, logger)
     app_classes = resolve_apps(args.apps)
+    scheduled = bool(getattr(args, "scheduled", False))
+    if scheduled and not _wait_scheduled_unlock(adb, logger):
+        return 4
+    if not args.dry_run and not _wait_guard_idle(adb, logger, scheduled):
+        return 3
     results = []
     mode = "DRY-RUN" if args.dry_run else "執行"
     print(f"{mode} on {device.serial}; output: {logger.root}")
@@ -335,6 +405,31 @@ def _cmd_run(args, logger, control, on_started) -> int:
     else:
         print(f"[觸控偵測] {monitor.unavailable_reason}", flush=True)
         print("觸控偵測無法使用，使用者操作手機時不會自動暫停", flush=True)
+    if scheduled:
+        if not _wait_phone_idle(monitor, logger):
+            monitor.stop()
+            control.close()
+            return 5
+        from .guard_coexist import recently_collected
+
+        kept = []
+        for app_cls in app_classes:
+            if recently_collected(runtime_root(), app_cls.key, time.time()):
+                print(f"[排程] {app_cls.name} 10 分鐘內收過，這次略過", flush=True)
+                logger.event("scheduled_skip_recent", app=app_cls.key)
+            else:
+                kept.append(app_cls)
+        app_classes = kept
+    dimmer = None
+    if getattr(args, "dim", False) and not args.dry_run:
+        import atexit
+
+        from .screen_dim import ScreenDimmer
+
+        dimmer = ScreenDimmer(adb, logger)
+        if dimmer.dim():
+            print("[調暗] 收取期間把手機亮度調到最低，結束後還原", flush=True)
+        atexit.register(dimmer.restore)
     stopped = False
     interrupted = False
     stop_after = getattr(args, "stop_after", None) or None
@@ -411,6 +506,8 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 logger.event("stop_after_reached", rewards=total_rewards, target=stop_after)
                 break
     finally:
+        if dimmer is not None:
+            dimmer.restore()
         monitor.stop()
         control.close()
         # Written even on Ctrl+C or an unexpected error, so the run is never lost.
@@ -823,6 +920,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--dry-run", action="store_true", help="只顯示第一個可點擊目標，不真的點擊")
     run.add_argument("--no-notify", action="store_true", help="沒有獎勵時不要跳出 Windows 通知")
+    run.add_argument("--dim", action="store_true", help="收取期間把手機亮度調到最低，結束後還原")
+    run.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="排程模式：等解鎖、等手機守衛收完、等 3 分鐘沒人操作，10 分鐘內收過的 App 略過",
+    )
     run.add_argument("--telegram", action="store_true", help="結束後把執行結果（含今天累計）傳到 Telegram")
     run.add_argument(
         "--no-controls",

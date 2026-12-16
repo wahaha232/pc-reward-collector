@@ -35,7 +35,7 @@ def script_text(root: Path, apps: str, telegram: bool) -> str:
     return (
         "@echo off\r\n"
         "set RC_NO_PAUSE=1\r\n"
-        f'call "{root / "run.bat"}" run --apps {apps} --no-window --no-notify{extra}\r\n'
+        f'call "{root / "run.bat"}" run --apps {apps} --no-window --no-notify{extra} --scheduled\r\n'
     )
 
 
