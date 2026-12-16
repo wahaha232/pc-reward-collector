@@ -8,6 +8,7 @@ from pathlib import Path
 from ..action_gate import GatedAdb
 from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
+from ..grey_buttons import NoRewardTracker, grey_verdict
 from ..auto_resume import (
     MAX_AUTO_PAUSE,
     REASON_KEYGUARD,
@@ -114,6 +115,9 @@ class BaseApp:
     done_terms: tuple[str, ...] = ()
     blocker_screens: dict[str, str] = {}
     count_direct_claims = True
+    # S25 (HAHAGO): skip buttons that gave nothing this round / grey done buttons.
+    skip_no_reward_repeat = False
+    skip_grey_buttons = False
     reward_terms: tuple[str, ...] = ()
     avoid_terms: tuple[str, ...] = ()
     exact_terms: tuple[str, ...] = ()
@@ -715,7 +719,37 @@ class BaseApp:
             )
         )
 
-    def _pick_reward(self, snapshot: Snapshot, attempts: dict[str, int]) -> Target | None:
+    def _is_grey_candidate(self, candidate: Target, snapshot: Snapshot) -> bool:
+        cache = getattr(self, "_grey_image", None)
+        if cache is None or cache[0] is not snapshot:
+            try:
+                from PIL import Image
+
+                with Image.open(snapshot.image) as opened:
+                    image = opened.convert("RGB")
+            except Exception:  # noqa: BLE001 - no image: never skip
+                image = None
+            cache = self._grey_image = (snapshot, image)
+        image = cache[1]
+        if image is None:
+            return False
+        text_boxes = [line.bounds for line in snapshot.ocr.lines if line.bounds != candidate.bounds]
+        verdict = grey_verdict(image, candidate.bounds, text_boxes)
+        if verdict is None or not verdict.is_grey:
+            return False
+        self.logger.event(
+            "grey_button_skipped",
+            app=self.key,
+            text=candidate.text,
+            center=candidate.center,
+            grey_fraction=round(verdict.grey_fraction, 2),
+            median=round(verdict.median_saturation, 3),
+        )
+        return True
+
+    def _pick_reward(self, snapshot: Snapshot, attempts: dict[str, int], tab: str = "") -> Target | None:
+        tab = tab or getattr(self, "_collect_tab", "")
+        dead = getattr(self, "_dead_targets", None)
         candidates = snapshot.candidates(
             self.reward_terms,
             avoid=self.avoid_terms,
@@ -756,6 +790,10 @@ class BaseApp:
                 continue
             if not self._valid_tap_bounds(candidate.bounds, size=(width, height)):
                 self.logger.event("skip_invalid_bounds", app=self.key, text=candidate.text)
+                continue
+            if self.skip_no_reward_repeat and dead is not None and dead.is_skipped(tab, candidate.text, center):
+                continue
+            if self.skip_grey_buttons and self._is_grey_candidate(candidate, snapshot):
                 continue
             allowed = getattr(self, "_candidate_allowed", None)
             if allowed is not None and not allowed(candidate, snapshot):
@@ -918,7 +956,9 @@ class BaseApp:
         self.clean_restarts = 0
         self.ad_trapped = False
         self._fallback_disabled = set()
+        self._dead_targets = NoRewardTracker()
         for tab in self.collection_tabs or ("",):
+            self._collect_tab = tab
             scroll = self.tab_scrolls.get(tab) if tab else None
             if tab:
                 self.open_tab(tab)
@@ -1004,6 +1044,7 @@ class BaseApp:
                 )
                 if not self._tap_checked(candidate.center, candidate.text, "reward"):
                     break
+                rewards_before_tap = result.rewards
                 result.tapped.append(candidate.text)
                 self.control.set_status(
                     f"{self.name}：已收取 {result.rewards} 個，正在處理第 {len(result.tapped)} 次點擊"
@@ -1074,6 +1115,17 @@ class BaseApp:
                     elif recount == "ad_confirmed_late":
                         result.unconfirmed = max(0, result.unconfirmed - 1)
                         self._reward_done(result, "ad_sheet_late")
+                if self.skip_no_reward_repeat and (
+                    outcome == "no_change" or (outcome == "changed" and result.rewards == rewards_before_tap)
+                ):
+                    # Same button, same round: do not tap it again (grey "簽到"/"2k"
+                    # were tapped 15-20 times a round, phone 2026-11-26 / 12-02).
+                    self._dead_targets.record(tab, candidate.text, candidate.center)
+                    attempts[key] = self.max_repeat_per_target
+                    self.logger.event(
+                        "dead_target_skipped", app=self.key, tab=tab, text=candidate.text,
+                        center=candidate.center, outcome=outcome,
+                    )
                 if outcome in ("no_change", "changed") and after is not None and self._still_offered(candidate, after):
                     # Ads can take a few seconds to load: look once more before
                     # deciding the tap did nothing.
@@ -1098,6 +1150,8 @@ class BaseApp:
                     self.logger.console(f"[{self.name}] 點擊後沒有反應，改找下一個按鈕：{candidate.text!r}")
                     self.logger.event("tap_no_effect", app=self.key, tab=tab, text=candidate.text, outcome=outcome)
                     continue
+                if outcome == "no_change" and self.skip_no_reward_repeat:
+                    continue  # try the next button instead of ending the tab
                 if outcome == "no_change":
                     self.logger.console(f"[{self.name}] 畫面沒有變化，停止此頁籤")
                     self.logger.event("no_change", app=self.key, tab=tab, text=candidate.text)
