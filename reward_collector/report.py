@@ -11,6 +11,8 @@ import subprocess
 from datetime import date, datetime
 from pathlib import Path
 
+from .adb import CREATE_NO_WINDOW
+
 DEFAULT_TELEGRAM_SCRIPT = r"D:\Claude\TELGRAM REPORT\send_report.ps1"
 
 
@@ -91,5 +93,6 @@ def send_telegram(report: Path, script: str | None = None) -> int:
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, str(report)],
         capture_output=True,
         timeout=600,
+        creationflags=CREATE_NO_WINDOW,
     )
     return proc.returncode

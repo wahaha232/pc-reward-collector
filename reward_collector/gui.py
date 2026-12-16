@@ -62,11 +62,21 @@ class StreamTee:
         return False
 
 
+def format_device_label(device: object) -> str:
+    from .adb import connection_kind
+
+    serial = getattr(device, "serial", "")
+    model = getattr(device, "model", "")
+    kind = "無線" if connection_kind(serial) == "wireless" else "USB"
+    return f"{model or serial}（{kind} {serial}）"
+
+
 def build_run_args(
     apps: list[str],
     stop_after: int | None,
     connection: str = "auto",
     keep_screenshots: bool = False,
+    serial: str | None = None,
 ) -> argparse.Namespace:
     if not apps:
         raise ValueError("請至少勾選一個 App")
@@ -74,7 +84,7 @@ def build_run_args(
         raise ValueError(f"收取數量要在 1～{MAX_REWARD_COUNT} 之間")
     return argparse.Namespace(
         apps=",".join(apps),
-        serial=None,
+        serial=serial,
         connection=connection,
         out=None,
         quiet=False,
@@ -134,6 +144,8 @@ class RewardGui:
         self._preview_mtime = 0.0
         self._preview_at = 0.0
         self._photo = None
+        self._device_map: dict[str, str] = {}
+        self._last_serial: str | None = None
 
         root.title("獎勵守衛 - PC 自動收取")
         root.minsize(900, 660)
@@ -147,9 +159,14 @@ class RewardGui:
         top.pack(fill="x")
         ttk.Label(top, text="手機：").pack(side="left")
         self.device_var = tk.StringVar(value="檢查中…")
-        ttk.Label(top, textvariable=self.device_var).pack(side="left")
-        ttk.Button(top, text="重新檢查", command=self.refresh_device).pack(side="left", padx=8)
-        ttk.Label(top, text="連線方式：").pack(side="left", padx=(16, 0))
+        self.device_combo = ttk.Combobox(
+            top, textvariable=self.device_var, values=("檢查中…",), width=42, state="disabled"
+        )
+        self.device_combo.pack(side="left", fill="x", expand=True)
+        self.device_combo.bind("<<ComboboxSelected>>", self._on_device_selected)
+        self.refresh_btn = ttk.Button(top, text="重新檢查", command=self.refresh_device)
+        self.refresh_btn.pack(side="left", padx=8)
+        ttk.Label(top, text="連線方式：").pack(side="left", padx=(8, 0))
         self.connection_var = tk.StringVar(value="auto")
         ttk.Combobox(
             top, textvariable=self.connection_var, values=("auto", "usb", "wireless"), width=9, state="readonly"
@@ -233,7 +250,7 @@ class RewardGui:
         preview_box.pack(side="left", fill="y")
         self.preview = tk.Label(preview_box, text="（開始後顯示手機截圖）", width=30, anchor="center", bg="#f2f2f2")
         self.preview.pack(fill="both", expand=True)
-        log_box = ttk.LabelFrame(body, text="執行紀錄（與 CMD 視窗相同）", padding=4)
+        log_box = ttk.LabelFrame(body, text="執行紀錄", padding=4)
         log_box.pack(side="left", fill="both", expand=True, padx=(8, 0))
         self.log = ScrolledText(log_box, font=("Consolas", 10), wrap="word", state="disabled", height=20)
         self.log.pack(fill="both", expand=True)
@@ -265,6 +282,35 @@ class RewardGui:
     def _sync_count(self) -> None:
         self.count_box.config(state="normal" if self.count_mode.get() == "limit" else "disabled")
 
+    def selected_serial(self) -> str | None:
+        return self._device_map.get(self.device_var.get())
+
+    def _on_device_selected(self, _event=None) -> None:
+        serial = self.selected_serial()
+        if serial:
+            self._last_serial = serial
+
+    def _apply_devices(self, devices: list[object]) -> None:
+        if not devices:
+            self._device_map = {}
+            label = "未連線（請接 USB 或開啟無線偵錯）"
+            self.device_combo.config(values=(label,), state="disabled")
+            self.device_var.set(label)
+            return
+        self._device_map = {format_device_label(device): getattr(device, "serial", "") for device in devices}
+        labels = tuple(self._device_map.keys())
+        self.device_combo.config(values=labels, state="disabled" if self.running else "readonly")
+        chosen = None
+        if self._last_serial:
+            for label, serial in self._device_map.items():
+                if serial == self._last_serial:
+                    chosen = label
+                    break
+        if chosen is None:
+            chosen = labels[0]
+        self.device_var.set(chosen)
+        self._last_serial = self._device_map[chosen]
+
     def selected_apps(self) -> list[str]:
         return [key for key, var in self.app_vars.items() if var.get()]
 
@@ -293,6 +339,7 @@ class RewardGui:
                 self.selected_count(),
                 self.connection_var.get(),
                 keep_screenshots=self.keep_shots_var.get(),
+                serial=self.selected_serial(),
             )
         except ValueError as exc:
             messagebox.showwarning("設定有誤", str(exc), parent=self.root)
@@ -353,7 +400,12 @@ class RewardGui:
         if self.running:
             return
         self.doctor_btn.config(state="disabled")
-        args = argparse.Namespace(serial=None, connection=self.connection_var.get(), out=None, quiet=False)
+        args = argparse.Namespace(
+            serial=self.selected_serial(),
+            connection=self.connection_var.get(),
+            out=None,
+            quiet=False,
+        )
 
         def work() -> None:
             try:
@@ -367,12 +419,15 @@ class RewardGui:
         threading.Thread(target=work, daemon=True).start()
 
     def refresh_device(self) -> None:
+        current = self.selected_serial()
+        if current:
+            self._last_serial = current
         self.device_var.set("檢查中…")
+        self.device_combo.config(values=("檢查中…",), state="disabled")
 
         def work() -> None:
             try:
-                from .adb import Adb, connection_kind
-
+                from .adb import Adb
                 from .paths import known_devices_path
 
                 adb = Adb()
@@ -380,16 +435,9 @@ class RewardGui:
                 devices = [device for device in adb.devices() if device.online]
                 if not devices and adb.connect_known():
                     devices = [device for device in adb.devices() if device.online]
-                if not devices:
-                    text = "未連線（請接 USB 或開啟無線偵錯）"
-                else:
-                    text = "、".join(
-                        f"{device.model or device.serial}（{'無線' if connection_kind(device.serial) == 'wireless' else 'USB'} {device.serial}）"
-                        for device in devices
-                    )
+                self.events.put(("devices", devices))
             except Exception as exc:  # noqa: BLE001
-                text = f"無法檢查：{exc}"
-            self.events.put(("device", text))
+                self.events.put(("device_error", f"無法檢查：{exc}"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -431,7 +479,16 @@ class RewardGui:
             elif kind == "started":
                 path, serial, model = payload  # type: ignore[misc]
                 self.run_dir = Path(path)
+                if serial:
+                    self._last_serial = serial
                 self.device_var.set(f"{model or serial}（{serial}）　● 收取中")
+            elif kind == "devices":
+                self._apply_devices(payload)  # type: ignore[arg-type]
+            elif kind == "device_error":
+                self._device_map = {}
+                text = str(payload)
+                self.device_combo.config(values=(text,), state="disabled")
+                self.device_var.set(text)
             elif kind == "device":
                 self.device_var.set(str(payload))
             elif kind == "doctor_done":
@@ -526,6 +583,8 @@ class RewardGui:
         self.resume_btn.config(state="normal" if running and paused else "disabled")
         self.stop_btn.config(state="normal" if running and not stopping else "disabled")
         self.doctor_btn.config(state="disabled" if running else self.doctor_btn.cget("state"))
+        self.refresh_btn.config(state="disabled" if running else "normal")
+        self.device_combo.config(state="disabled" if (running or not self._device_map) else "readonly")
 
 
 def _enable_dpi_awareness() -> None:
@@ -549,7 +608,7 @@ def main_gui() -> int:
     original_out, original_err = sys.stdout, sys.stderr
     sys.stdout = StreamTee(original_out, gui.events)
     sys.stderr = StreamTee(original_err, gui.events)
-    print("獎勵守衛 - PC 自動收取（視窗版）已開啟；執行過程會同時顯示在這個 CMD 視窗與程式視窗。", flush=True)
+    print("獎勵守衛 - PC 自動收取（視窗版）已開啟。", flush=True)
     try:
         root.mainloop()
     finally:
