@@ -791,9 +791,12 @@ class BaseApp:
             if not self._valid_tap_bounds(candidate.bounds, size=(width, height)):
                 self.logger.event("skip_invalid_bounds", app=self.key, text=candidate.text)
                 continue
-            if self.skip_no_reward_repeat and dead is not None and dead.is_skipped(tab, candidate.text, center):
+            # getattr: older tests call _pick_reward with a bare namespace.
+            if getattr(self, "skip_no_reward_repeat", False) and dead is not None and dead.is_skipped(
+                tab, candidate.text, center
+            ):
                 continue
-            if self.skip_grey_buttons and self._is_grey_candidate(candidate, snapshot):
+            if getattr(self, "skip_grey_buttons", False) and self._is_grey_candidate(candidate, snapshot):
                 continue
             allowed = getattr(self, "_candidate_allowed", None)
             if allowed is not None and not allowed(candidate, snapshot):
