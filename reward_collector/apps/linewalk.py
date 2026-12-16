@@ -642,10 +642,16 @@ class LineWalkApp(BaseApp):
         if opened and not self._on_tab(self.capture(f"tab_{tab}_check"), tab):
             # A dialog that appeared late swallowed the tap: clear it and tap again.
             self.logger.event("tab_not_switched", app=self.key, tab=tab)
-            self._clear_overlays(self.capture(f"tab_{tab}_retry"))
+            retry = self.capture(f"tab_{tab}_retry")
+            self._clear_overlays(retry)
             point = self.scale_point(self.tab_points[tab])
-            self.adb.tap(*point)
-            time.sleep(1.8)
+            # The fallback point may be an ad banner (12-04 phone log): same checks
+            # as the base fallback, and judge a redirect right after the tap.
+            if not self._fallback_allowed(retry, tab, point):
+                return False
+            if not self._tap_checked(point, tab, "tab"):
+                return False
+            return self._watch_after_tab_tap(tab, fallback=True)
         return opened
 
     TAB_MARKERS = {

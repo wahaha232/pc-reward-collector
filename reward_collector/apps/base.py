@@ -432,13 +432,14 @@ class BaseApp:
     def open_tab(self, tab: str) -> bool:
         snapshot = self.capture(f"tab_{tab}_before")
         target = snapshot.find([tab], avoid=(), prefer_nodes=self.use_nodes)
+        fallback = False
         if target is not None:
             if not self._valid_tap_bounds(target.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
                 self.logger.event("tab_invalid_bounds", app=self.key, tab=tab, center=target.center)
                 return False
             self.logger.console(f"[{self.name}] 切換頁籤：{tab}")
             self.logger.event("open_tab", app=self.key, tab=tab, source=target.source, center=target.center)
-            self.adb.tap(*target.center)
+            point = target.center
         else:
             if not self._has_app_chrome(snapshot):
                 self.logger.console(f"[{self.name}] 找不到頁籤 {tab!r}，且目前不是主畫面，略過")
@@ -454,15 +455,131 @@ class BaseApp:
                 self.logger.console(f"[{self.name}] 頁籤座標超出畫面，略過：{point}")
                 self.logger.event("tab_fallback_out_of_bounds", app=self.key, tab=tab, center=point)
                 return False
+            if not self._fallback_allowed(snapshot, tab, point):
+                return False
             self.logger.console(f"[{self.name}] 頁籤 {tab!r} 使用備用座標 {point}")
             self.logger.event("open_tab_fallback", app=self.key, tab=tab, center=point)
-            self.adb.tap(*point)
-        time.sleep(1.8)
-        foreground = self.adb.foreground()
-        if foreground.package != self.package:
-            self.logger.console(f"[{self.name}] 切換頁籤後前景變成 {foreground.component}")
-            self.recover_to_app()
+            fallback = True
+        if not self._tap_checked(point, tab, "tab"):
+            return False
+        return self._watch_after_tab_tap(tab, fallback)
+
+    # ------------------------------------------ tab redirects (S21, 12-04 log)
+
+    TAB_WATCH_SECONDS = 3.0
+    TAB_WATCH_POLL = 0.5
+    TAB_FALLBACK_AD_WORDS = ("Sponsored", "贊助", "廣告", "AD", "Ad", "安裝", "Install", "下載", "Download", "立即", "開啟")
+    SHADE_WAIT_POLL = 1.5
+    SHADE_WAIT_MAX = 20
+
+    def _tap_checked(self, point: tuple[int, int], text: str, where: str) -> bool:
+        """Tap; a tap refused by the action gate is logged as tap_failed."""
+        sent = self.adb.tap(*point)
+        if sent is False:
+            self.logger.event("tap_failed", app=self.key, text=text, center=point, where=where)
+            return False
         return True
+
+    def _fallback_point_is_ad(self, snapshot: Snapshot, point: tuple[int, int]) -> bool:
+        """Does the fallback tab point fall on an ad / install text?"""
+        x, y = point
+        words = [normalize_loose(w) for w in self.TAB_FALLBACK_AD_WORDS if w.casefold() != "ad"]
+        for line in snapshot.ocr.lines:
+            box = line.bounds
+            if not (box.x1 - 40 <= x <= box.x2 + 40 and box.y1 - 40 <= y <= box.y2 + 40):
+                continue
+            value = normalize_loose(line.text)
+            if any(word and word in value for word in words) or re.search(r"\bAD\b", line.text, re.IGNORECASE):
+                self._fallback_ad_text = line.text
+                return True
+        return False
+
+    def _fallback_allowed(self, snapshot: Snapshot, tab: str, point: tuple[int, int]) -> bool:
+        disabled = getattr(self, "_fallback_disabled", None)
+        if disabled is None:
+            disabled = self._fallback_disabled = set()
+        if tab in disabled:
+            self.logger.event("tab_fallback_disabled_skip", app=self.key, tab=tab)
+            return False
+        if self._fallback_point_is_ad(snapshot, point):
+            self.logger.console(f"[{self.name}] 頁籤 {tab!r} 的備用座標上是廣告，不點")
+            self.logger.event(
+                "tab_fallback_on_ad", app=self.key, tab=tab, point=point, text=getattr(self, "_fallback_ad_text", "")
+            )
+            return False
+        return True
+
+    def _watch_after_tab_tap(self, tab: str, fallback: bool) -> bool:
+        """Follow the foreground for 3 s after a tab tap; judge a switch at once."""
+        start = time.monotonic()
+        waited = 0.0
+        while True:
+            try:
+                foreground = self.adb.foreground()
+            except AdbError as exc:
+                self.logger.event("tab_watch_error", app=self.key, tab=tab, error=str(exc))
+                return True
+            package = foreground.package
+            if package and package != self.package and package != "com.android.systemui":
+                seconds = round(time.monotonic() - start, 1)
+                self.logger.event(
+                    "tab_left_app",
+                    app=self.key,
+                    tab=tab,
+                    package=package,
+                    activity=foreground.activity,
+                    seconds=seconds,
+                    fallback=fallback,
+                )
+                if self._is_users_app(package, foreground.activity):
+                    self._yield_to_user(package)
+                    return False
+                self.logger.console(f"[{self.name}] 切換頁籤後跳到 {package}，按返回")
+                self._authorize_back(package)
+                self.adb.keyevent("BACK")
+                time.sleep(1.5)
+                try:
+                    if self.adb.foreground().package != self.package:
+                        self.recover_to_app()
+                except AdbError:
+                    self.recover_to_app()
+                self.logger.event("tab_redirect_closed", app=self.key, tab=tab, package=package, fallback=fallback)
+                if fallback:
+                    disabled = getattr(self, "_fallback_disabled", None)
+                    if disabled is None:
+                        disabled = self._fallback_disabled = set()
+                    disabled.add(tab)
+                    self.logger.event("tab_fallback_disabled", app=self.key, tab=tab)
+                return False
+            if waited >= self.TAB_WATCH_SECONDS:
+                return True
+            time.sleep(self.TAB_WATCH_POLL)
+            waited += self.TAB_WATCH_POLL
+
+    def _ensure_target_front(self, snapshot: Snapshot, label: str) -> Snapshot | None:
+        """Before looking for rewards: the screenshot must be the target app.
+
+        Returns the snapshot to use, or None when the target cannot be brought back."""
+        shade_hits = 0
+        while snapshot.foreground.package == "com.android.systemui" and shade_hits < self.SHADE_WAIT_MAX:
+            if shade_hits == 0:
+                self.logger.event("shade_open_wait", app=self.key)
+            shade_hits += 1
+            time.sleep(self.SHADE_WAIT_POLL)
+            snapshot = self.capture(f"{label}_shade{shade_hits}")
+        package = snapshot.foreground.package
+        if not package or package == self.package or package == "com.android.systemui":
+            return snapshot
+        self.logger.event("wrong_package", app=self.key, package=package, activity=snapshot.foreground.activity)
+        if self._is_users_app(package, snapshot.foreground.activity):
+            self._yield_to_user(package)
+        else:
+            self.recover_to_app()
+        snapshot = self.capture(f"{label}_refront")
+        if snapshot.foreground.package and snapshot.foreground.package != self.package:
+            self.logger.event("wrong_package_persisted", app=self.key, package=snapshot.foreground.package)
+            return None
+        return snapshot
 
     def _authorize_back(self, package: str) -> None:
         """Let the next BACK close `package`, judged to be this run's redirect."""
@@ -749,12 +866,17 @@ class BaseApp:
         consecutive_no_fill = 0
         self.clean_restarts = 0
         self.ad_trapped = False
+        self._fallback_disabled = set()
         for tab in self.collection_tabs or ("",):
             if tab:
                 self.open_tab(tab)
                 self.dismiss_popups()
             for index in range(limit):
                 snapshot = self.capture(f"collect_{tab or 'home'}_{index}")
+                checked = self._ensure_target_front(snapshot, f"collect_{tab or 'home'}_{index}")
+                if checked is None:
+                    break
+                snapshot = checked
                 candidate = self._pick_reward(snapshot, attempts)
                 retries = 0
                 while candidate is None and retries < self.no_candidate_retries:
@@ -798,7 +920,8 @@ class BaseApp:
                     center=candidate.center,
                     source=candidate.source,
                 )
-                self.adb.tap(*candidate.center)
+                if not self._tap_checked(candidate.center, candidate.text, "reward"):
+                    break
                 result.tapped.append(candidate.text)
                 self.control.set_status(
                     f"{self.name}：已收取 {result.rewards} 個，正在處理第 {len(result.tapped)} 次點擊"
