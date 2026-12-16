@@ -271,3 +271,315 @@ def mini_card_close_regions(card: Bounds, w: int, h: int) -> list[tuple[int, int
         clip(card.x2 - 220, card.y1 - 180, min(w, card.x2 + 60), card.y1 + 60),
         clip(0, 0, int(w * 0.15), int(h * 0.12)),
     ]
+
+
+# --------------------------------------------------------------- part 2 (S29)
+
+LUCKY_SESSIONS = ((5, 10), (11, 15), (16, 19), (20, 24))  # [start, end) hours
+RESULT_CLOSE = ("Try Again", "OK", "Collect", "Claim", "Got it", "Confirm", "Continue")
+
+
+def lucky_session_open(hour: int) -> bool:
+    return any(start <= hour < end for start, end in LUCKY_SESSIONS)
+
+
+def lucky_entry(snapshot) -> Target | None:
+    """The "Go get it now" button under "Spin to win Lucky Draw" (the title does nothing)."""
+    _, h = _dims(snapshot)
+    title = next(
+        (
+            line for line in _lines(snapshot)
+            if "spintowinluckydraw" in loose(line.text) and line.bounds.y1 > h * 0.12 and line.bounds.y2 < h * 0.85
+        ),
+        None,
+    )
+    if title is None:
+        return None
+    buttons = [
+        line for line in _lines(snapshot)
+        if loose(line.text) == "gogetitnow"
+        and title.bounds.y1 - 60 <= line.center[1] <= title.bounds.y2 + 320
+        and line.bounds.y2 < h * 0.88
+    ]
+    if not buttons:
+        return None
+    best = min(buttons, key=lambda line: abs(line.center[1] - title.center[1]))
+    return _target(best, "lucky_entry")
+
+
+def on_wheel(snapshot) -> bool:
+    text = _full(snapshot)
+    return "spinningwheel" in text or "remainingchances" in text
+
+
+_CHANCES = re.compile(r"Remaining\s*Chances\s*[:：]?\s*(\d{1,2})(?!\d)", re.IGNORECASE)
+
+
+def remaining_chances(snapshot) -> int | None:
+    lines = _lines(snapshot)
+    for line in lines:
+        text = line.text.replace("\n", " ")
+        if "doubling" in text.casefold():
+            continue
+        match = _CHANCES.search(text)
+        if match:
+            return int(match.group(1))
+    for label in lines:
+        value = loose(label.text)
+        if not value.startswith("remainingchances") or "doubling" in value:
+            continue
+        height = max(1, label.bounds.height)
+        numbers = [
+            line for line in lines
+            if line is not label
+            and abs(line.center[1] - label.center[1]) < height
+            and line.bounds.x1 >= label.bounds.x2 - 5
+            and line.text.strip().isdigit()
+        ]
+        if numbers:
+            return int(min(numbers, key=lambda line: line.bounds.x1).text.strip())
+    return None
+
+
+def go_button(snapshot) -> Target | None:
+    w, h = _dims(snapshot)
+    line = exact(snapshot, "GO", _cy_between(h, 0.25, 0.85))
+    if line is not None:
+        return _target(line, "go")
+    for line in _lines(snapshot):
+        cx, cy = line.center
+        if loose(line.text) in ("g0", "6o", "go0") and w * 0.35 <= cx <= w * 0.65 and h * 0.35 <= cy <= h * 0.80:
+            return _target(line, "go")
+    return None
+
+
+def go_button_fallback(snapshot) -> Target | None:
+    if not on_wheel(snapshot):
+        return None
+    w, h = _dims(snapshot)
+    chances = [
+        line for line in _lines(snapshot)
+        if loose(line.text).startswith("remainingchances") and line.bounds.y2 < h * 0.48
+    ]
+    events = [
+        line for line in _lines(snapshot)
+        if loose(line.text).startswith("eventdescription") and line.bounds.y1 > h * 0.70
+    ]
+    if chances and events:
+        top = max(chances, key=lambda line: line.bounds.y2).bounds.y2
+        bottom = min(events, key=lambda line: line.bounds.y1).bounds.y1
+        y = (top + bottom) // 2
+    else:
+        y = int(h * 0.605)
+    x = w // 2
+    return Target(text="GO", bounds=Bounds(x - 40, y - 40, x + 40, y + 40), score=100, source="go_fallback")
+
+
+def draw_result(snapshot) -> tuple[bool, bool, str, Target | None] | None:
+    """(shown, won, text, close) of a lucky-draw result, None when none is shown."""
+    if awarded(snapshot):
+        amount = awarded_amount(snapshot)
+        return True, True, f"+{amount} coins" if amount is not None else "Awarded", None
+    text = _full(snapshot)
+    raw = _raw(snapshot)
+    empty = "giftpackageisempty" in text or "keeptrying" in text
+    won = not empty and (
+        any(word in text for word in ("congratulations", "youwon", "youhavewon"))
+        or (_COINS.search(raw) is not None and "tryagain" not in text)
+    )
+    if not empty and not won and "tryagain" not in text:
+        return None
+    _, h = _dims(snapshot)
+    close = None
+    for word in RESULT_CLOSE:
+        line = exact(snapshot, word, _cy_between(h, 0.2, 0.9))
+        if line is not None:
+            close = _target(line, "draw_close")
+            break
+    label = next(
+        (
+            line.text for line in _lines(snapshot)
+            if any(word in loose(line.text) for word in ("giftpackage", "congratulations", "coins"))
+        ),
+        "",
+    )
+    return True, won, label, close
+
+
+# reading
+
+
+def read_now_button(snapshot) -> Target | None:
+    _, h = _dims(snapshot)
+    found = [
+        line for line in _lines(snapshot)
+        if loose(line.text) == "readnow" and line.bounds.y1 > h * 0.12 and line.bounds.y2 < h * 0.88
+    ]
+    return _target(min(found, key=lambda line: line.bounds.y1), "read_now") if found else None
+
+
+def _three_columns(snapshot, title_line, min_len: int, source: str) -> list[Target]:
+    w, h = _dims(snapshot)
+    columns = ((w * 0.34, w * 0.68), (w * 0.68, w), (0, w * 0.34))  # middle, right, left
+    result: list[Target] = []
+    for left, right in columns:
+        names = [
+            line for line in _lines(snapshot)
+            if left <= line.center[0] < right
+            and line.bounds.y1 > title_line.bounds.y2 + h * 0.08
+            and line.bounds.y2 < h * 0.86
+            and len(loose(line.text)) >= min_len
+            and not is_avoided(line.text)
+        ]
+        if not names:
+            continue
+        name = min(names, key=lambda line: line.bounds.y1)
+        y = int(name.bounds.y1 - h * 0.05)
+        if y <= title_line.bounds.y2:
+            continue
+        result.append(
+            Target(text=name.text, bounds=Bounds(name.bounds.x1, y - 20, name.bounds.x2, y + 20), score=100, source=source)
+        )
+    return result
+
+
+def book_cover_candidates(snapshot) -> list[Target]:
+    title = next((line for line in _lines(snapshot) if loose(line.text) == "editorschoice"), None)
+    if title is None:
+        return []
+    return _three_columns(snapshot, title, 4, "book_cover")
+
+
+def start_reading_button(snapshot) -> Target | None:
+    _, h = _dims(snapshot)
+    for line in _lines(snapshot):
+        if loose(line.text) in ("startreading", "continuereading", "readnow") and line.bounds.y1 > h * 0.5:
+            return _target(line, "start_reading")
+    return None
+
+
+def is_reading_activity(activity: str | None) -> bool:
+    value = activity or ""
+    return "page.read." in value.casefold() or value.endswith("ReadActivity")
+
+
+def _top_right(snapshot, line) -> bool:
+    w, h = _dims(snapshot)
+    return line.bounds.y2 <= h * 0.08 and line.center[0] >= w * 0.6
+
+
+def reader_claim(snapshot) -> Target | None:
+    for line in _lines(snapshot):
+        if loose(line.text) == "claim" and _top_right(snapshot, line):
+            return _target(line, "reader_claim")
+    return None
+
+
+def reader_counter(snapshot) -> str | None:
+    for line in _lines(snapshot):
+        text = line.text.strip()
+        if text and _top_right(snapshot, line) and re.fullmatch(r"[0-9:s+]+", text):
+            return text
+    return None
+
+
+def reader_coins(snapshot) -> int | None:
+    w, h = _dims(snapshot)
+    values = [
+        int(line.text.strip().replace(",", ""))
+        for line in _lines(snapshot)
+        if line.bounds.y2 <= h * 0.12 and line.center[0] >= w * 0.55 and re.fullmatch(r"[0-9][0-9,]{0,6}", line.text.strip())
+    ]
+    return max(values) if values else None
+
+
+def reader_plus(snapshot) -> int | None:
+    w, h = _dims(snapshot)
+    values = []
+    for line in _lines(snapshot):
+        match = re.match(r"^\+\s*(\d{1,4})$", line.text.strip())
+        if match and line.bounds.y2 <= h * 0.25 and line.center[0] >= w * 0.45:
+            values.append(int(match.group(1)))
+    return max(values) if values else None
+
+
+# shorts
+
+
+def shorts_entry(snapshot) -> Target | None:
+    _, h = _dims(snapshot)
+    title = next(
+        (
+            line for line in _lines(snapshot)
+            if loose(line.text) == "earnedbywatchingshorts" and line.bounds.y1 > h * 0.10 and line.bounds.y2 < h * 0.85
+        ),
+        None,
+    )
+    if title is None:
+        return None
+    buttons = [
+        line for line in _lines(snapshot)
+        if loose(line.text) == "watchnow"
+        and title.bounds.y1 - 40 <= line.center[1] <= title.bounds.y2 + 260
+        and line.bounds.y2 < h * 0.88
+    ]
+    if not buttons:
+        return None
+    return _target(min(buttons, key=lambda line: abs(line.center[1] - title.center[1])), "shorts_entry")
+
+
+def shorts_play_candidates(snapshot) -> list[Target]:
+    _, h = _dims(snapshot)
+    result: list[Target] = []
+    cont = exact(snapshot, "Continue", lambda b: b.y2 < h * 0.90)
+    if cont is not None:
+        result.append(_target(cont, "shorts_continue"))
+    title = next((line for line in _lines(snapshot) if "hotdramarecommendations" in loose(line.text)), None)
+    if title is not None:
+        result.extend(_three_columns(snapshot, title, 3, "shorts_poster"))
+    return result
+
+
+def on_shorts_list(snapshot) -> bool:
+    return has_bottom_bar(snapshot) and (
+        "hotdramarecommendations" in _full(snapshot) or exact(snapshot, "Continue") is not None
+    )
+
+
+def shorts_claim(snapshot) -> Target | None:
+    if on_shorts_list(snapshot):
+        return None
+    _, h = _dims(snapshot)
+    for line in _lines(snapshot):
+        if loose(line.text) in ("claim", "claimnow", "claimreward", "collect", "receive") and (
+            line.bounds.y1 > h * 0.05 and line.bounds.y2 < h * 0.95
+        ):
+            return _target(line, "shorts_claim")
+    return None
+
+
+# tiered claim panel (reading and shorts)
+
+
+def earn_panel(snapshot) -> bool:
+    text = _full(snapshot)
+    return "earncoinsdaily" in text or "earnedbywatchingshorts" in text
+
+
+def tier_claim(snapshot) -> Target | None:
+    _, h = _dims(snapshot)
+    for line in _lines(snapshot):
+        if loose(line.text) == "claim" and not _top_right(snapshot, line) and line.bounds.y1 > h * 0.3:
+            return _target(line, "tier_claim")
+    for line in _lines(snapshot):
+        if loose(line.text) == "claimnow" and line.bounds.y1 > h * 0.3:
+            return _target(line, "tier_claim")
+    return None
+
+
+def panel_all_claimed(snapshot) -> bool:
+    if not earn_panel(snapshot) or tier_claim(snapshot) is not None:
+        return False
+    if re.search(r"toclaim(?!all)", _full(snapshot)):
+        return False
+    return len(_lines(snapshot)) >= 8

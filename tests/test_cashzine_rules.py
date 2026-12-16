@@ -99,3 +99,63 @@ class Part1Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Part2Test(unittest.TestCase):
+    def test_lucky_session(self):
+        for hour in (5, 14, 23):
+            self.assertTrue(cz.lucky_session_open(hour))
+        for hour in (4, 15, 19):
+            self.assertFalse(cz.lucky_session_open(hour))
+
+    def test_lucky_entry(self):
+        title = ("Spin to win Lucky Draw", at(500, 1000, 600))
+        self.assertEqual(cz.lucky_entry(snap([title, ("Go get it now", at(600, 1200, 300))])).text, "Go get it now")
+        self.assertIsNone(cz.lucky_entry(snap([title])))
+
+    def test_remaining_chances(self):
+        self.assertEqual(cz.remaining_chances(snap([("Remaining Chances: 10", at(600, 900, 600))])), 10)
+        self.assertIsNone(cz.remaining_chances(snap([("Remaining Chances for Doubling: 0", at(600, 900, 600))])))
+        self.assertEqual(cz.remaining_chances(snap([("Remaining Chances", (200, 880, 600, 920)), ("7", (620, 880, 660, 920))])), 7)
+
+    def test_go_button(self):
+        self.assertEqual(cz.go_button(snap([("GO", at(610, 1640))])).source, "go")
+        fallback = cz.go_button_fallback(snap([("Remaining Chances: 3", at(600, 900, 600))]))
+        self.assertEqual(fallback.center[0], W // 2)
+        self.assertIsNone(cz.go_button_fallback(snap([("Home", at(150, 2600))])))
+
+    def test_draw_result(self):
+        empty = cz.draw_result(snap([("the gift package is empty", at(600, 1200, 700)), ("Try Again", at(600, 1500))]))
+        self.assertEqual((empty[0], empty[1], empty[3].text), (True, False, "Try Again"))
+        won = cz.draw_result(snap([("Congratulations", at(600, 1100)), ("+25 coins", at(600, 1200)), ("Collect", at(600, 1500))]))
+        self.assertTrue(won[1])
+        self.assertEqual(won[3].text, "Collect")
+        self.assertEqual(cz.draw_result(snap([("Awarded", at(600, 1100)), ("+25 coins", at(600, 1200))])), (True, True, "+25 coins", None))
+        self.assertIsNone(cz.draw_result(snap([("Home", at(150, 2600))])))
+
+    def test_book_covers_order(self):
+        lines = [
+            ("Editor's Choice", at(200, 800, 300)),
+            ("Left Book", at(200, 1300, 300)),
+            ("Middle Book", at(610, 1300, 300)),
+            ("Right Book", at(1000, 1300, 300)),
+        ]
+        self.assertEqual([t.text for t in cz.book_cover_candidates(snap(lines))], ["Middle Book", "Right Book", "Left Book"])
+
+    def test_reader(self):
+        self.assertIsNotNone(cz.reader_claim(snap([("Claim", at(1100, 100))])))
+        self.assertIsNone(cz.reader_claim(snap([("Claim", at(100, 2500))])))
+        self.assertEqual(cz.reader_coins(snap([("640", at(1000, 120))])), 640)
+        self.assertEqual(cz.reader_plus(snap([("+12", at(1000, 300))])), 12)
+
+    def test_shorts_candidates(self):
+        lines = [("Continue", at(600, 600)), ("Hot drama recommendations", at(400, 900, 600)), ("Drama A", at(610, 1400, 300))]
+        self.assertEqual(cz.shorts_play_candidates(snap(lines))[0].text, "Continue")
+
+    def test_panel_all_claimed(self):
+        base = [("Earn coins daily", at(600, 400, 500))] + [(f"line {i}", at(600, 900 + i * 100, 300)) for i in range(9)]
+        self.assertTrue(cz.panel_all_claimed(snap(base)))
+        self.assertFalse(cz.panel_all_claimed(snap(base + [("Earn 59 more coins to claim 60 coins", at(600, 2000, 900))])))
+        self.assertFalse(cz.panel_all_claimed(snap(base[:3])))
+        self.assertTrue(cz.panel_all_claimed(snap(base + [("keep watching videos to claim all", at(600, 2100, 900))])))
+        self.assertFalse(cz.panel_all_claimed(snap(base + [("Claim", at(900, 1500))])))
