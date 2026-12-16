@@ -1639,6 +1639,10 @@ class BaseApp:
             return min(self.ad_timeout, self.inmobi_ad_timeout)
         return self.ad_timeout
 
+    def _ad_frame_hook(self, snapshot: Snapshot) -> bool:
+        """App-specific handling of one ad frame; True = handled, look again."""
+        return False
+
     def handle_ad(self, assume_ad: bool = False) -> str:
         outer = getattr(self, "_ad_shots", None)
         shots: list[Path] = []
@@ -1716,8 +1720,11 @@ class BaseApp:
             snapshot = self.capture(f"ad_{index:02d}")
             index += 1
             foreground = snapshot.foreground
-            if "inmobi" in (foreground.activity or "").lower():
-                deadline = min(deadline, segment_start + self._ad_timeout_for(foreground.activity))
+            # Per-ad cap (InMobi 60 s; apps such as CASHZINE set their own). The
+            # default _ad_timeout_for returns ad_timeout, so other ads keep their deadline.
+            deadline = min(deadline, segment_start + self._ad_timeout_for(foreground.activity))
+            if self._ad_frame_hook(snapshot):
+                continue
             remote_ad = is_remote_ad_surface(foreground.package, foreground.activity)
             if remote_ad:
                 # Meta's ad drawn inside Facebook: handle it like an in-app ad.

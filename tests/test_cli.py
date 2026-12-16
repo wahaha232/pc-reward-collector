@@ -6,19 +6,21 @@ from reward_collector.cli import main, notify_no_rewards, parse_app_choice
 
 
 class MenuChoiceTest(unittest.TestCase):
+    # S30: CASHZINE is the first app, so every number moved up by one.
     def test_single_number(self):
-        self.assertEqual(parse_app_choice("1"), ["hahago"])
-        self.assertEqual(parse_app_choice("4"), ["walkearn"])
+        self.assertEqual(parse_app_choice("1"), ["cashzine"])
+        self.assertEqual(parse_app_choice("2"), ["hahago"])
+        self.assertEqual(parse_app_choice("5"), ["walkearn"])
 
     def test_multiple_numbers(self):
-        self.assertEqual(parse_app_choice("1,3"), ["hahago", "ahealth"])
+        self.assertEqual(parse_app_choice("2,4"), ["hahago", "ahealth"])
 
     def test_all_and_quit(self):
-        self.assertEqual(parse_app_choice("5"), ["linewalk"])
-        self.assertEqual(parse_app_choice("6"), ["linelottery"])
-        self.assertEqual(len(parse_app_choice("7")), 5)  # number after the last app = all (no 抽抽樂)
+        self.assertEqual(parse_app_choice("6"), ["linewalk"])
+        self.assertEqual(parse_app_choice("7"), ["linelottery"])
+        self.assertEqual(len(parse_app_choice("8")), 6)  # number after the last app = all (no 抽抽樂)
         self.assertNotIn("linelottery", parse_app_choice("all"))
-        self.assertEqual(len(parse_app_choice("all")), 5)
+        self.assertEqual(len(parse_app_choice("all")), 6)
         self.assertEqual(parse_app_choice("q"), [])
 
     def test_invalid_choice(self):

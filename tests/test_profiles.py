@@ -36,6 +36,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(
             {app.key: app.package for app in all_apps()},
             {
+                "cashzine": "com.sky.sea.cashzine",
                 "hahago": "com.gimmatek.hahago.aha",
                 "bitwalk": "jp.paddleinc.walk",
                 "ahealth": "com.tracerofficial",
@@ -48,7 +49,8 @@ class ProfilesTest(unittest.TestCase):
     def test_resolve_aliases(self):
         self.assertEqual([app.key for app in resolve_apps("hahago,walk-earn")], ["hahago", "walkearn"])
         self.assertEqual([app.key for app in resolve_apps("line")], ["linewalk"])
-        self.assertEqual(len(resolve_apps("all")), 5)
+        self.assertEqual(len(resolve_apps("all")), 6)  # S30 added CASHZINE
+        self.assertEqual([app.key for app in resolve_apps("cz")], ["cashzine"])
         self.assertNotIn("linelottery", [app.key for app in resolve_apps("all")])
         self.assertEqual([app.key for app in resolve_apps("抽抽樂")], ["linelottery"])
         with self.assertRaises(ValueError):

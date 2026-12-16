@@ -3,11 +3,13 @@ from __future__ import annotations
 from .ahealth import AHealthApp
 from .base import BaseApp
 from .bitwalk import BitWalkApp
+from .cashzine import CashzineApp
 from .hahago import HahagoApp
 from .linewalk import LineLotteryApp, LineWalkApp
 from .walkearn import WalkEarnApp
 
 APP_CLASSES: tuple[type[BaseApp], ...] = (
+    CashzineApp,
     HahagoApp,
     BitWalkApp,
     AHealthApp,
@@ -17,6 +19,8 @@ APP_CLASSES: tuple[type[BaseApp], ...] = (
 )
 
 APP_ALIASES = {
+    "cashzine": "cashzine",
+    "cz": "cashzine",
     "hahago": "hahago",
     "ha": "hahago",
     "bitwalk": "bitwalk",
