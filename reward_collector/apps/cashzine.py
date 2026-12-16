@@ -102,14 +102,184 @@ class CashzineApp(BaseApp):
     def _not_ready(self, step: str) -> None:
         self.logger.event("cz_step_not_ready", app=self.key, step=step)
 
+    # ------------------------------------------------- S31: check-in, +60, lucky
+
+    LUCKY_MAX_DRAWS = 12
+    LUCKY_RESULT_WAIT = 15.0
+    LUCKY_REOPENS = 2
+
     def _step_checkin(self) -> None:
-        self._not_ready("checkin")
+        page = self._cz_open_offer("cz_checkin")
+        if page is None:
+            return
+
+        def finder(snapshot):
+            state, button = rules.check_in(snapshot)
+            return (state, button) if state != "not_found" else None
+
+        found = self._cz_scroll_find("cz_checkin_find", 2, finder)
+        if found is None:
+            return
+        page, (state, button) = found
+        if state == "done":
+            self.logger.event("cz_checkin_done_today", app=self.key)
+            return
+        self.logger.console(f"[{self.name}] CASHZINE：每日簽到（看廣告）")
+        if self._cz_tap(button, "cz_checkin_tap"):
+            self._cz_ad_reward("cz_checkin", page)
 
     def _step_watch60(self) -> None:
-        self._not_ready("watch60")
+        if self._videos_out():
+            self.logger.event("cz_skip_no_video", app=self.key, step="watch60")
+            return
+        due = self._state.watch_due_at
+        if due > time.time():
+            self.logger.event("cz_watch_cooldown", app=self.key, due_in_seconds=round(due - time.time()))
+            return
+        page = self._cz_open_invite("cz_watch")
+        if page is None:
+            return
+        state, pill, seconds = rules.watch_state(page)
+        if state == "cooldown":
+            self._state.watch_due_at = time.time() + seconds
+            self.logger.event("cz_watch_cooldown", app=self.key, due_in_seconds=round(seconds))
+            return
+        if state == "unknown" or pill is None:
+            self.logger.event("cz_watch_pill_missing", app=self.key)
+            return
+        if not self._cz_tap(pill, "cz_watch_pill"):
+            return
+        time.sleep(1.8)
+        sheet = self.capture("cz_watch_sheet")
+        if self._cz_close_no_video(sheet, "cz_watch"):
+            return
+        button = rules.watch_videos_button(sheet)
+        if button is None:
+            self.logger.event("cz_watch_button_missing", app=self.key)
+            self.adb.keyevent("BACK")
+            return
+        if not self._cz_tap(button, "cz_watch_tap"):
+            return
+        if self._cz_ad_reward("cz_watch60", sheet):
+            self._state.watch_due_at = time.time() + rules.WATCH_COOLDOWN
+
+    def _current_hour(self) -> int:
+        return time.localtime().tm_hour
+
+    def _cz_open_wheel(self, label: str) -> Snapshot | None:
+        found = self._cz_scroll_find(f"{label}_find", 8, rules.lucky_entry)
+        if found is None:
+            return None
+        _, entry = found
+        if not self._cz_tap(entry, "cz_lucky_entry"):
+            return None
+        for attempt in range(6):
+            time.sleep(1.5)
+            snapshot = self.capture(f"{label}_wheel{attempt}")
+            if rules.on_wheel(snapshot):
+                return snapshot
+        return None
+
+    def _limit_reached(self) -> bool:
+        target = getattr(self, "_reward_target", None)
+        result = self._result
+        return bool(target and result is not None and result.rewards >= target)
 
     def _step_lucky(self) -> None:
-        self._not_ready("lucky")
+        hour = self._current_hour()
+        if not rules.lucky_session_open(hour):
+            self.logger.event("cz_lucky_closed", app=self.key, hour=hour)
+            return
+        if self._cz_open_offer("cz_lucky") is None:
+            return
+        wheel = self._cz_open_wheel("cz_lucky")
+        if wheel is None:
+            return
+        draws = 0
+        misses = 0
+        reopens = 0
+        remaining: int | None = None
+        started_by_try_again = False
+        while draws < self.LUCKY_MAX_DRAWS and not self._limit_reached():
+            if not started_by_try_again:
+                chances = rules.remaining_chances(wheel)
+                if chances is not None:
+                    remaining = chances
+                if remaining == 0:
+                    break
+                go = rules.go_button(wheel)
+                retries = 0
+                while go is None and retries < 2:
+                    retries += 1
+                    time.sleep(1.5)
+                    wheel = self.capture(f"cz_lucky_go{draws}_{retries}")
+                    go = rules.go_button(wheel)
+                if go is None:
+                    go = rules.go_button_fallback(wheel)
+                    if go is not None:
+                        self.logger.event("cz_lucky_go_fallback", app=self.key)
+                if go is None:
+                    self.logger.event("cz_lucky_no_go", app=self.key)
+                    break
+                self._cz_pause(1.5, 4.0)
+                if not self._cz_tap(go, "cz_lucky_go"):
+                    break
+            started_by_try_again = False
+            draws += 1
+            if remaining is not None:
+                remaining = max(0, remaining - 1)
+            outcome = None
+            waited = 0.0
+            while waited < self.LUCKY_RESULT_WAIT:
+                time.sleep(1.5)
+                waited += 1.5
+                screen = self.capture(f"cz_lucky_result{draws}")
+                if not rules.on_wheel(screen) and self._cz_real_ad(screen):
+                    self.handle_ad(assume_ad=True)
+                    continue
+                outcome = rules.draw_result(screen)
+                if outcome is not None:
+                    break
+            if outcome is None:
+                misses += 1
+                self.logger.event("cz_lucky_no_result", app=self.key, draws=draws)
+                if misses >= 2:
+                    break
+                wheel = self.capture(f"cz_lucky_again{draws}")
+                continue
+            misses = 0
+            _, won, text, close = outcome
+            self.logger.event("cz_lucky_result", app=self.key, won=won, text=text, close=close.text if close else None)
+            if won and self._result is not None:
+                self._reward_done(self._result, "cz_lucky")
+            if won and close is None:
+                self._cz_after_award(f"cz_lucky_award_{draws}")
+            elif close is not None and rules.loose(close.text) == "tryagain":
+                if remaining != 0 and draws < self.LUCKY_MAX_DRAWS and not self._limit_reached():
+                    self._cz_pause(1.5, 3.5)
+                    if self._cz_tap(close, "cz_lucky_try_again"):
+                        started_by_try_again = True
+                        continue
+                # Back on a lost draw leaves the whole wheel page: only at the end.
+                self.adb.keyevent("BACK")
+                break
+            elif close is not None:
+                self._cz_tap(close, "cz_lucky_close")
+            else:
+                self.adb.keyevent("BACK")
+            time.sleep(1.5)
+            wheel = self.capture(f"cz_lucky_after{draws}")
+            if not rules.on_wheel(wheel):
+                self.logger.event("cz_lucky_left", app=self.key, draws=draws)
+                if reopens < self.LUCKY_REOPENS and remaining != 0:
+                    reopens += 1
+                    if self._cz_open_offer("cz_lucky_reopen") is None:
+                        break
+                    wheel = self._cz_open_wheel("cz_lucky_reopen")
+                    if wheel is None:
+                        break
+                else:
+                    break
 
     def _step_coins(self) -> None:
         self._not_ready("coins")
