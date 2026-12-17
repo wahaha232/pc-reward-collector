@@ -129,5 +129,5 @@
 - `feat/phone-sync-0.4`（44302ee）已**快轉合併到 main** 並推送；main 第一次 CI（49981527386）test 通過、資安失敗。
 - 資安失敗原因：gitleaks `generic-api-key` 把 `cashzine.py:153`（commit 52e8398）的 `self.logger.event("cz_recheck_end", app=self.key, gained=…)` 當成金鑰，是**誤報**（沒有任何金鑰）。依規則用 `.gitleaksignore` 加 fingerprint 並寫明原因（aa8b8d6）；第一版註解引用了那行程式碼又被誤判一次（run 49982012960 失敗），改寫註解並把那一筆也列入忽略（802eef7）。沒有停用或放寬資安檢查。
 - **main 最後 CI：run 49982401292，test ✅、資安 ✅**。
-- 本報告提交後會再觸發一次 main CI（只多一份 md 文件）。分支 `feat/phone-sync-0.4` 停在 aa8b8d6（main 之後的兩個資安忽略 commit 只在 main）。
+- 報告提交（f6cf4ef）只改文件，不會自動觸發 CI；手動觸發 run 49982908613 確認含報告的 main 也是 test ✅、資安 ✅。分支 `feat/phone-sync-0.4` 停在 aa8b8d6（main 之後的兩個資安忽略 commit 只在 main）。
 - 未發行 Release。
