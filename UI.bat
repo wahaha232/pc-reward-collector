@@ -4,15 +4,15 @@ setlocal
 cd /d "%~dp0"
 set PYTHONIOENCODING=utf-8
 
-where python >nul 2>nul
+where pythonw >nul 2>nul
 if errorlevel 1 (
     echo Python not found in PATH.
     pause
     exit /b 1
 )
 
-rem Window interface. This CMD window stays open and keeps showing the live
-rem progress, the same lines as the window's log.
-python -m reward_collector gui
-set EXITCODE=%ERRORLEVEL%
-exit /b %EXITCODE%
+rem Window interface only: pythonw has no console, so this CMD window closes
+rem right away. The live progress is in the window's log and in
+rem runtime\run_*\console.log.
+start "" pythonw -m reward_collector gui
+exit /b 0
