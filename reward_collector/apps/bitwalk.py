@@ -15,7 +15,13 @@ class BitWalkApp(BaseApp):
         "賺取": (750, 2570),
         "步行": (450, 2570),
     }
+    # BitWalk 1.0.182 (2026-12-15) renamed the ad button to
+    # 「250步兌換BTCp【廣告5倍】」: one stamp, one ad, the BTC dialog as before.
+    # The old bare 兌換 avoid term vetoed it (run_20261217_105726: 0 taps with
+    # 50 stamps waiting). Same fix as the phone guard 1.2.89.
     reward_terms = (
+        "兌換BTCp",
+        "廣告5倍",
         "收看廣告影片",
         "收看廣告",
         "觀看廣告",
@@ -40,7 +46,11 @@ class BitWalkApp(BaseApp):
         "明天",
         "今天也要",
         "可兌換",
-        "兌換",
+        # 1.0.182: 「可兌換BTCp的印章：N個即將失效」 under the button, and the
+        # 「點擊！」 stamp cards (a 1x exchange without the ad).
+        "即將失效",
+        "的印章",
+        "點擊",
         "步驟",
         "歷史",
         "錢包",
@@ -70,6 +80,9 @@ class BitWalkApp(BaseApp):
         "物卡",
     )
     exact_terms = ("GET", "CLAIM")
+    # 1.0.182's stamp carousel labels a used stamp 「x5 GET / 250步」: a record,
+    # not a button, wherever the new stamp line is on screen.
+    unavailable_pairs = (("GET", "BTCp的印章"),)
     chrome_terms = ("步行", "賺取", "內容", "步驟歷史紀錄", "步驟歷史記錄")
     # Help dialog shown instead of an ad when none is available (run_20261109_153230).
     info_dialog_terms = ("什麼時候可以收到",)
