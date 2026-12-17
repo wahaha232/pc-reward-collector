@@ -119,7 +119,10 @@ class FlowTest(unittest.TestCase):
             app._collect_tabs(CollectResult(app="cashzine", package=cz.PACKAGE), False, None)
             steps = [kw["step"] for name, kw in app.events if name == "cz_step"]
             self.assertEqual(steps, list(cz.STEPS))
-            self.assertEqual(len(app.homes), 8)
+            # 8 steps, then the look-back pass over the 7 that are not "_again".
+            rechecked = [kw["step"] for name, kw in app.events if name == "cz_recheck_step"]
+            self.assertEqual(rechecked, [s for s in cz.STEPS if not s.endswith("_again")])
+            self.assertEqual(len(app.homes), 15)
 
     def test_step_error_continues(self):
         with tempfile.TemporaryDirectory() as tmp:

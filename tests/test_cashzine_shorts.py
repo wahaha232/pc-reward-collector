@@ -51,10 +51,11 @@ class ShortsTest(unittest.TestCase):
         app.adb = SwipeAdb()
         app.opened = []
         app._cz_open_offer = lambda label: app.opened.append(label) or snap([])
-        app._cz_scroll_find = lambda label, pages, finder: (snap([]), cz.Target("Watch Now", cz.Bounds(900, 1000, 1100, 1060), 100, "x"))
+        app._cz_claim_offer_tiers = lambda kind, label: 0
+        app._cz_scroll_find = lambda label, pages, finder, quiet=False: (snap([]), cz.Target("Watch Now", cz.Bounds(900, 1000, 1100, 1060), 100, "x"))
         app.plays = []
         app._cz_shorts_play = lambda label: app.plays.append(label) or len(app.plays) == 1
-        app._cz_after_award = lambda label: None
+        app._cz_after_award = lambda label, allow_extra=True: None
         app._result = CollectResult(app="cashzine", package=cz.PACKAGE)
         return app
 

@@ -53,7 +53,7 @@ class Watch60Test(unittest.TestCase):
     def _app(self, page, sheet=None):
         app = make_app(self.tmp.name, [sheet or snap([])])
         app.opened = []
-        app._cz_open_invite = lambda label: app.opened.append(label) or page
+        app._cz_open_invite = lambda label, keep_watch_dialog=False: app.opened.append(label) or page
         app._cz_ad_reward = lambda label, before, depth=0, extra=False: True
         return app
 
@@ -104,7 +104,7 @@ class LuckyTest(unittest.TestCase):
         app._cz_open_offer = lambda label: snap([])
         app._cz_open_wheel = lambda label: wheel
         app._result = CollectResult(app="cashzine", package=cz.PACKAGE)
-        app._cz_after_award = lambda label: None
+        app._cz_after_award = lambda label, allow_extra=True: None
         return app
 
     def test_try_again_then_win(self):

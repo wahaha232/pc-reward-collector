@@ -1991,6 +1991,14 @@ class BaseApp:
         """App-specific handling of one ad frame; True = handled, look again."""
         return False
 
+    def _ad_frame_outcome(self, snapshot: Snapshot, elapsed: float, first: bool) -> str | None:
+        """App-specific end of an ad seen on this frame ("ad_ended"), or None."""
+        return None
+
+    def _skip_ad_controls(self, snapshot: Snapshot) -> bool:
+        """True on the app's own page: no >> / corner skip there (CASHZINE banners)."""
+        return False
+
     def handle_ad(self, assume_ad: bool = False) -> str:
         outer = getattr(self, "_ad_shots", None)
         shots: list[Path] = []
@@ -2080,6 +2088,9 @@ class BaseApp:
             if not moloco_extended and "moloco" in (foreground.activity or "").lower():
                 moloco_extended = True
                 deadline = max(deadline, segment_start + max(self.ad_timeout, MOLOCO_AD_TIMEOUT))
+            frame_outcome = self._ad_frame_outcome(snapshot, elapsed, index == 1)
+            if frame_outcome is not None:
+                return frame_outcome
             if self._ad_frame_hook(snapshot):
                 continue
             remote_ad = is_remote_ad_surface(foreground.package, foreground.activity)
@@ -2251,8 +2262,10 @@ class BaseApp:
                 if closed:
                     break
 
+            own_page = self._skip_ad_controls(snapshot)
             if (
                 ad_seen
+                and not own_page
                 and not next_blocked
                 and next_clicks < self.max_next_ads
                 and self._next_click_allowed(ad_seen, elapsed)
@@ -2303,7 +2316,7 @@ class BaseApp:
                         next_blocked = True
 
             skip_wait = self.ad_min_watch + (0 if final_ad else self.corner_skip_grace)
-            if ad_seen and elapsed >= skip_wait and corner_skips < self.max_corner_skips:
+            if ad_seen and not own_page and elapsed >= skip_wait and corner_skips < self.max_corner_skips:
                 skips = [
                     button
                     for button in self._corner_buttons(snapshot)

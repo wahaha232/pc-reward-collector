@@ -20,7 +20,26 @@ AVOID_TERMS = (
     "Invite friends", "Click to Invite", "Invite Now", "Copy", "Go get it now",
     "Win Win Wit", "quiz", "Coin Redemption", "Novelah", "Readward", "FunDrama",
 )
-STEPS = ("checkin", "watch60", "lucky", "coins", "reading", "shorts", "extra", "watch60_again")
+# Phone 1.2.65: reading, Shorts and +600 run last, after +60 again; then one
+# look-back pass over every step ("recheck", phone 1.2.66 / 1.2.80).
+STEPS = ("checkin", "watch60", "lucky", "coins", "watch60_again", "reading", "shorts", "extra")
+EXTRA_CARD_KINDS = ("reading", "shorts")
+LONG_STEPS = frozenset({"reading", "shorts"})
+RECHECK_STEP_SECONDS = 5 * 60.0
+RECHECK_MAX_SECONDS = 15 * 60.0
+CLOSE_GLYPHS = frozenset({"x", "×", "✕", "✖", "╳", "⨯", "✗", "✘"})
+
+
+def recheck_cap(step: str, entered_in_main_run: bool, step_cap: float = RECHECK_STEP_SECONDS) -> float | None:
+    """Look-back time cap for a step: a long step that never reached its reader /
+    player in the main run gets its full time (None), else ``step_cap``."""
+    return None if step in LONG_STEPS and not entered_in_main_run else step_cap
+
+
+def recheck_time_cap_skips(step: str, entered_in_main_run: bool) -> bool:
+    """Whether the look-back's overall cap may skip ``step``: a long step's first
+    real try and the +600 claim still run."""
+    return not (step in LONG_STEPS and not entered_in_main_run) and step != "extra"
 READING_DAILY_CAP = 1000
 SHORTS_DAILY_CAP = 900
 WATCH_COOLDOWN = 3600.0
@@ -92,8 +111,139 @@ def top_tab(snapshot, name: str) -> Target | None:
     return _target(line, "top_tab") if line else None
 
 
+_INVITE_PAGE_MARKERS = (
+    "My Invitation Code", "Click to Invite", "Invitation Quality", "How to invite and earn",
+    "Today's benefits", "Checked in for", "Earned by Reading", "Spin to win",
+)
+
+
 def on_invite_page(snapshot) -> bool:
-    return top_tab(snapshot, "Invitation") is not None and top_tab(snapshot, "Offer") is not None
+    if is_watch_videos_dialog(snapshot):
+        return True
+    if top_tab(snapshot, "Offer") is None:
+        return False
+    if top_tab(snapshot, "Invitation") is not None:
+        return True
+    # Phone 1.2.75: something over the top left hid "Invitation"; Offer plus a
+    # line only the Invite / Offer pages show is enough.
+    text = _full(snapshot)
+    return any(loose(marker) in text for marker in _INVITE_PAGE_MARKERS)
+
+
+def is_own_screen(snapshot) -> bool:
+    """is_own_page, or Cashzine's own page recognised by what it shows: after an
+    ad closes the activity can still read AdActivity over the wheel (phone
+    1.2.71: the wheel banner's download icon was taken for >> eleven times)."""
+    foreground = snapshot.foreground
+    if foreground is None or foreground.package != PACKAGE:
+        return False
+    if is_own_page(foreground.package, foreground.activity):
+        return True
+    return on_wheel(snapshot) or has_bottom_bar(snapshot) or on_invite_page(snapshot) or earn_panel(snapshot)
+
+
+# Tapjoy promo popup over Invite / Offer, also at launch (phone 1.2.76).
+_TAPJOY_PROMO_MARKERS = (
+    "CLICK TO COMPLETE TASK", "COMPLETE TASK NOW", "By Complete Tapjoy",
+    "Complete Tapjoy Game Tasks", "Cash-Out in just 1 step",
+)
+
+
+def tapjoy_promo(snapshot) -> bool:
+    foreground = snapshot.foreground
+    if foreground is not None and foreground.package and foreground.package != PACKAGE:
+        return False
+    text = _full(snapshot)
+    return any(loose(marker) in text for marker in _TAPJOY_PROMO_MARKERS)
+
+
+def tapjoy_promo_close(snapshot) -> Target | None:
+    """The round X under the promo card (never the green button): a readable
+    glyph, else 7.8% of the height below the green button, else 50% / 68.8%."""
+    w, h = _dims(snapshot)
+    if not tapjoy_promo(snapshot) or w <= 0 or h <= 0:
+        return None
+    for line in _lines(snapshot):
+        cx, cy = line.center
+        if line.text.strip().lower() in CLOSE_GLYPHS and w * 0.40 <= cx <= w * 0.60 and h * 0.60 <= cy <= h * 0.80:
+            return _target(line, "tapjoy_close")
+    cta = next(
+        (line for line in _lines(snapshot) if "completetask" in loose(line.text) or "clicktocomplete" in loose(line.text)),
+        None,
+    )
+    if cta is not None:
+        cx = min(max(cta.center[0], int(w * 0.40)), int(w * 0.60))
+        cy = int(cta.center[1] + h * 0.078)
+    else:
+        cx, cy = w // 2, int(h * 0.688)
+    if cy >= h * 0.85:
+        return None
+    return Target(text="[X]", bounds=Bounds(cx - 40, cy - 40, cx + 40, cy + 40), score=60, source="tapjoy_close_fallback")
+
+
+# The "+60" sheet over the Invite page (phone 1.2.69): after a +60 ad it stays
+# up and hid the Invitation / Offer tabs, so later steps failed.
+_WATCH_DIALOG_BALANCE = re.compile(r"My\s*balance\s*[:：]\s*([\d,]+)\s*coins?", re.IGNORECASE)
+
+
+def is_watch_videos_dialog(snapshot) -> bool:
+    text = _full(snapshot)
+    if "watchvideostogetrewards" in text:
+        return True
+    return watch_videos_button(snapshot) is not None and "mybalance" in text
+
+
+def watch_dialog_balance(snapshot) -> int | None:
+    if not is_watch_videos_dialog(snapshot) and not more_video_dialog(snapshot):
+        return None
+    for line in _lines(snapshot):
+        match = _WATCH_DIALOG_BALANCE.search(line.text)
+        if match:
+            return int(match.group(1).replace(",", ""))
+    match = _WATCH_DIALOG_BALANCE.search(_raw(snapshot))
+    return int(match.group(1).replace(",", "")) if match else None
+
+
+def watch_dialog_close_button(snapshot) -> Target | None:
+    if not is_watch_videos_dialog(snapshot):
+        return None
+    w, h = _dims(snapshot)
+    for line in _lines(snapshot):
+        raw = line.text.strip().lower()
+        value = loose(line.text)
+        cx, cy = line.center
+        if (raw in CLOSE_GLYPHS or value in ("x", "close")) and cx >= w * 0.72 and h * 0.18 <= cy <= h * 0.42:
+            return _target(line, "watch_dialog_close")
+    if w <= 0 or h <= 0:
+        return None
+    cx, cy = int(w * 0.852), int(h * 0.273)
+    return Target(text="[X]", bounds=Bounds(cx - 36, cy - 36, cx + 36, cy + 36), score=60, source="watch_dialog_close_fallback")
+
+
+# "Watch another video to earn extra N coins / AD Claim rewards / Insist on
+# exiting": shown after a tier's extra ad has paid (phone 1.2.70).
+def more_video_dialog(snapshot) -> bool:
+    text = _full(snapshot)
+    if "watchanothervideo" in text:
+        return True
+    return "insistonexiting" in text and "claimrewards" in text
+
+
+def more_video_claim(snapshot) -> Target | None:
+    if not more_video_dialog(snapshot):
+        return None
+    _, h = _dims(snapshot)
+    for line in _lines(snapshot):
+        if loose(line.text).endswith("claimrewards") and h * 0.2 <= line.center[1] <= h * 0.85:
+            return _target(line, "more_video_claim")
+    return None
+
+
+def more_video_exit(snapshot) -> Target | None:
+    if not more_video_dialog(snapshot):
+        return None
+    line = exact(snapshot, "Insist on exiting")
+    return _target(line, "more_video_exit") if line else None
 
 
 def on_offer_page(snapshot) -> bool:
@@ -208,7 +358,8 @@ def extra_cards(snapshot) -> list[dict]:
     cards: list[dict] = []
     for line in lines:
         match = _PROGRESS.match(line.text.strip())
-        if not match or int(match.group(2)) != 600:
+        # Not always 600: reading's became N/1200 (phone 1.2.82).
+        if not match or int(match.group(2)) < EXTRA_MIN_TOTAL:
             continue
         if line.bounds.y1 < h * 0.10 or line.bounds.y2 > h * 0.88:
             continue
@@ -238,12 +389,69 @@ def extra_cards(snapshot) -> list[dict]:
             {
                 "kind": kind,
                 "saved": int(match.group(1)),
-                "total": 600,
+                "total": int(match.group(2)),
                 "button": _target(button, "extra_card") if button else None,
                 "row": [other.text for other in row],
             }
         )
     return cards
+
+
+EXTRA_MIN_TOTAL = 100
+OFFER_TIER_WINDOW = 450
+OFFER_SECTION_WINDOW = 700
+
+
+def _section_anchor(snapshot, kind: str):
+    key = "extrarewardsbywatchingshorts" if kind == "shorts" else "extrarewardsbyreading"
+    return next((line for line in _lines(snapshot) if key in loose(line.text)), None)
+
+
+def offer_tier_claim(snapshot, kind: str) -> Target | None:
+    """A ready "Claim" in the kind's tier row on the Offer page, leftmost first
+    (phone 1.2.82: the shorts tiers sat there unclaimed all day)."""
+    anchor = _section_anchor(snapshot, kind)
+    if anchor is None:
+        return None
+    _, h = _dims(snapshot)
+    found = [
+        line for line in _lines(snapshot)
+        if loose(line.text) == "claim"
+        and line.bounds.y2 <= anchor.bounds.y1
+        and anchor.bounds.y1 - line.bounds.y2 < OFFER_TIER_WINDOW
+        and line.bounds.y1 > h * 0.10
+        and line.bounds.y2 < h * 0.88
+    ]
+    return _target(min(found, key=lambda line: line.bounds.x1), f"offer_tier_{kind}") if found else None
+
+
+def offer_tasks_complete(snapshot, kind: str) -> bool:
+    anchor = _section_anchor(snapshot, kind)
+    if anchor is None:
+        return False
+    return any(
+        "todaystasksarecomplete" in loose(line.text)
+        and line.bounds.y2 <= anchor.bounds.y1
+        and anchor.bounds.y1 - line.bounds.y2 < OFFER_SECTION_WINDOW
+        for line in _lines(snapshot)
+    )
+
+
+def shorts_extra_watch_now(snapshot) -> Target | None:
+    """The shorts extra card's "Watch Now": the way into Shorts now that the
+    section title has none (phone 1.2.82)."""
+    anchor = _section_anchor(snapshot, "shorts")
+    if anchor is None:
+        return None
+    _, h = _dims(snapshot)
+    found = [
+        line for line in _lines(snapshot)
+        if loose(line.text) == "watchnow"
+        and line.bounds.y1 >= anchor.bounds.y1
+        and line.bounds.y1 - anchor.bounds.y2 < OFFER_TIER_WINDOW
+        and line.bounds.y2 < h * 0.88
+    ]
+    return _target(min(found, key=lambda line: line.bounds.y1), "shorts_extra_watch") if found else None
 
 
 def play_mini_card(snapshot) -> Bounds | None:
@@ -338,6 +546,31 @@ def remaining_chances(snapshot) -> int | None:
         ]
         if numbers:
             return int(min(numbers, key=lambda line: line.bounds.x1).text.strip())
+    return None
+
+
+_DOUBLING = re.compile(r"Doubling\s*[:：]?\s*(\d{1,2})(?!\d)", re.IGNORECASE)
+
+
+def doubling_chances(snapshot) -> int | None:
+    """"Remaining Chances for Doubling: N" on the wheel, None when not read
+    (phone 1.2.71: six double ads watched for nothing at 0)."""
+    lines = _lines(snapshot)
+    for label in lines:
+        raw = label.text.replace("\n", " ")
+        if "doubling" not in raw.casefold():
+            continue
+        match = _DOUBLING.search(raw)
+        if match:
+            return int(match.group(1))
+        height = max(1, label.bounds.height)
+        numbers = [
+            line for line in lines
+            if line is not label and line.text.strip().isdigit()
+            and abs(line.center[1] - label.center[1]) < height
+            and line.bounds.x1 >= label.bounds.x1
+        ]
+        return int(min(numbers, key=lambda line: line.bounds.x1).text.strip()) if numbers else None
     return None
 
 

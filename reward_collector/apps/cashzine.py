@@ -1,7 +1,8 @@
 """CASHZINE (com.sky.sea.cashzine): the phone guard's step engine on the PC.
 
-Steps (phone order): check-in -> hourly +60 -> lucky draw -> home coins ->
-reading -> shorts -> +600 x2 -> +60 again. Screen rules are in
+Steps (phone 1.2.82 order): check-in -> hourly +60 -> lucky draw -> home
+coins -> +60 again -> reading -> shorts -> +600 x2, then one look-back pass
+over every step for rewards missed the first time. Screen rules are in
 ``cashzine_rules``; the daily progress is kept in ``cashzine_state``.
 
 12-04 phone log improvements: the "Watch videos + N coins" extra ad after a
@@ -22,6 +23,7 @@ from ..vision import find_template
 from .base import BaseApp, CollectResult
 
 MINI_CARD_TEMPLATES = ("close_circle.png", "thin_close.png", "outline_close.png", "ring_close.png", "edge_close.png")
+AD_PLAYED = ("ad_closed", "ad_ended", "ad_stuck", "ad_timeout", "ad_unconfirmed")
 AD_OUTCOME_KINDS = ("ad_closed", "ad_ended", "ad_timeout", "ad_stuck", "ad_no_fill", "no_ad", "ad_not_loaded")
 
 
@@ -45,6 +47,9 @@ class CashzineApp(BaseApp):
     HOME_FRESH_LIMIT = 2
     HOME_STUCK_ADS = 2
     MINI_CARD_MAX_TAPS = 3
+    MORE_VIDEO_MAX_DEPTH = 3
+    PROMO_CLOSE_ATTEMPTS = 3
+    OFFER_TIER_CLAIMS = 6
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -58,6 +63,10 @@ class CashzineApp(BaseApp):
         self._mini_missed_logged = False
         self._fresh_restarts = 0
         self._result: CollectResult | None = None
+        self._entered: set[str] = set()  # long steps that reached reader / player
+        self._recheck_cap: float | None = None  # look-back time cap for reading / shorts
+        self._ad_saw_sdk = False
+        self._ad_left_more_video = False
 
     # ---------------------------------------------------------------- flow
 
@@ -81,6 +90,7 @@ class CashzineApp(BaseApp):
             self.logger.console(f"[{self.name}] [DRY-RUN] 目前畫面：{where}")
             self.logger.event("cz_dry_run", app=self.key, page=where)
             return
+        self._entered.clear()
         for name in rules.STEPS:
             self.control.checkpoint()
             if self.ad_trapped:
@@ -89,15 +99,68 @@ class CashzineApp(BaseApp):
                 self.logger.event("cz_limit", app=self.key, rewards=result.rewards)
                 break
             self.logger.event("cz_step", app=self.key, step=name, rewards=result.rewards)
-            step = getattr(self, "_step_watch60" if name == "watch60_again" else f"_step_{name}")
-            try:
-                step()
-            except (RunStopped, KeyboardInterrupt):
-                raise
-            except Exception as exc:  # noqa: BLE001 - one step must not end the run
-                result.errors.append(f"{name}: {exc}")
-                self.logger.event("cz_step_error", app=self.key, step=name, error=str(exc))
+            self._run_step(name, name, result)
             self._cz_home(f"cz_after_{name}")
+        self._recheck(result, limit)
+
+    def _run_step(self, name: str, label: str, result: CollectResult) -> None:
+        step = getattr(self, "_step_watch60" if name == "watch60_again" else f"_step_{name}")
+        try:
+            step()
+        except (RunStopped, KeyboardInterrupt):
+            raise
+        except Exception as exc:  # noqa: BLE001 - one step must not end the run
+            result.errors.append(f"{label}: {exc}")
+            self.logger.event("cz_step_error", app=self.key, step=label, error=str(exc))
+
+    def _recheck(self, result: CollectResult, limit: int) -> None:
+        """One look back over the whole run (phone 1.2.66 / 1.2.80): a step can
+        miss its reward (no video for a while, a coin that came later, +60 still
+        cooling). Done steps guard themselves and pass quickly; reading / Shorts
+        get 5 minutes each unless they never started, and the pass stops taking
+        capped steps after 15 minutes."""
+        if self.ad_trapped or (limit and result.rewards >= limit):
+            return
+        started = time.monotonic()
+        paused_base = self.control.paused_seconds
+        before = result.rewards
+        self.logger.console(f"[{self.name}] CASHZINE：回頭檢查有沒有漏收的獎勵")
+        self.logger.event("cz_recheck_start", app=self.key, rewards=result.rewards)
+        try:
+            for name in rules.STEPS:
+                if name.endswith("_again"):
+                    continue
+                self.control.checkpoint()
+                if self.ad_trapped or (limit and result.rewards >= limit):
+                    break
+                entered = name in self._entered
+                active = time.monotonic() - started - (self.control.paused_seconds - paused_base)
+                if active >= rules.RECHECK_MAX_SECONDS and rules.recheck_time_cap_skips(name, entered):
+                    self.logger.event("cz_recheck_time_cap", app=self.key, step=name)
+                    continue
+                self._recheck_cap = rules.recheck_cap(name, entered)
+                if self._recheck_cap is None:
+                    self.logger.event("cz_recheck_full_time", app=self.key, step=name)
+                step_before = result.rewards
+                self._run_step(name, f"recheck_{name}", result)
+                self.logger.event("cz_recheck_step", app=self.key, step=name, gained=result.rewards - step_before)
+                if self.ad_trapped:
+                    break
+                self._cz_home(f"cz_after_recheck_{name}")
+        finally:
+            self._recheck_cap = None
+        self.logger.event(
+            "cz_recheck_end", app=self.key, gained=result.rewards - before,
+            seconds=round(time.monotonic() - started),
+        )
+
+    def ensure_ready(self) -> None:
+        # The Tapjoy promo can be up right at launch (phone 1.2.76).
+        first = self.capture("cz_ready_promo")
+        if rules.tapjoy_promo(first):
+            self.logger.event("startup_tapjoy_promo", app=self.key)
+            self._cz_close_tapjoy_promo(first, "cz_ready")
+        super().ensure_ready()
 
     def _not_ready(self, step: str) -> None:
         self.logger.event("cz_step_not_ready", app=self.key, step=step)
@@ -136,8 +199,17 @@ class CashzineApp(BaseApp):
         if due > time.time():
             self.logger.event("cz_watch_cooldown", app=self.key, due_in_seconds=round(due - time.time()))
             return
-        page = self._cz_open_invite("cz_watch")
+        page = self._cz_open_invite("cz_watch", keep_watch_dialog=True)
         if page is None:
+            return
+        if rules.is_watch_videos_dialog(page):
+            # The +60 sheet was already open over Invite: use it (phone 1.2.69).
+            button = rules.watch_videos_button(page)
+            if button is not None:
+                self.logger.console(f"[{self.name}] CASHZINE：每小時 +60（看廣告）")
+                if self._cz_tap(button, "cz_watch_tap") and self._cz_ad_reward("cz_watch60", page):
+                    self._state.watch_due_at = time.time() + rules.WATCH_COOLDOWN
+            self._cz_dismiss_watch_dialog(self.capture("cz_watch_post"), "cz_watch_post")
             return
         state, pill, seconds = rules.watch_state(page)
         if state == "cooldown":
@@ -162,6 +234,7 @@ class CashzineApp(BaseApp):
             return
         if self._cz_ad_reward("cz_watch60", sheet):
             self._state.watch_due_at = time.time() + rules.WATCH_COOLDOWN
+        self._cz_dismiss_watch_dialog(self.capture("cz_watch_post"), "cz_watch_post")
 
     def _current_hour(self) -> int:
         return time.localtime().tm_hour
@@ -199,12 +272,17 @@ class CashzineApp(BaseApp):
         misses = 0
         reopens = 0
         remaining: int | None = None
+        doubling: int | None = None  # "Remaining Chances for Doubling" (None: not read)
         started_by_try_again = False
         while draws < self.LUCKY_MAX_DRAWS and not self._limit_reached():
             if not started_by_try_again:
                 chances = rules.remaining_chances(wheel)
                 if chances is not None:
                     remaining = chances
+                doubling_now = rules.doubling_chances(wheel)
+                if doubling_now is not None:
+                    doubling = doubling_now
+                self.logger.event("cz_lucky_chances", app=self.key, chances=chances, draws=draws, doubling=doubling)
                 if remaining == 0:
                     break
                 go = rules.go_button(wheel)
@@ -253,7 +331,10 @@ class CashzineApp(BaseApp):
             if won and self._result is not None:
                 self._reward_done(self._result, "cz_lucky")
             if won and close is None:
-                self._cz_after_award(f"cz_lucky_award_{draws}")
+                # No doubling left on the wheel: the double ad pays nothing (phone 1.2.71).
+                self._cz_after_award(f"cz_lucky_award_{draws}", allow_extra=doubling != 0)
+                if doubling is not None and doubling > 0:
+                    doubling -= 1
             elif close is not None and rules.loose(close.text) == "tryagain":
                 if remaining != 0 and draws < self.LUCKY_MAX_DRAWS and not self._limit_reached():
                     self._cz_pause(1.5, 3.5)
@@ -441,9 +522,14 @@ class CashzineApp(BaseApp):
         time.sleep(3.0)
         if self._cz_enter_reader("cz_read") is None:
             return
+        self._entered.add("reading")
+        cap = self._recheck_cap if self._recheck_cap is not None else self.READING_MAX
         start = time.monotonic()
         paused_mark = self.control.paused_seconds
         paused_total = 0.0
+        # Time in ads (a tier's extra video, a stray ad) is not reading time
+        # (phone 1.2.80: an InMobi ad ate 2 of the look-back's 5 minutes).
+        ad_seconds = 0.0
         last_progress = start
         last_coins: int | None = None
         swipes = node_fails = lost = reopens = 0
@@ -457,8 +543,8 @@ class CashzineApp(BaseApp):
             now = time.monotonic()
             if self._limit_reached():
                 break
-            if now - start - paused_total >= self.READING_MAX:
-                self.logger.event("cz_reading_time_cap", app=self.key)
+            if now - start - paused_total - ad_seconds >= cap:
+                self.logger.event("cz_reading_time_cap", app=self.key, ad_seconds=round(ad_seconds))
                 break
             if now - last_progress >= self.READING_STALL:
                 self.logger.event("cz_reading_stalled", app=self.key, swipes=swipes)
@@ -492,7 +578,9 @@ class CashzineApp(BaseApp):
                 elif rules.earn_panel(screen):
                     self.adb.keyevent("BACK")
                 elif self._cz_real_ad(screen):
+                    t0 = time.monotonic()
                     self.handle_ad(assume_ad=True)
+                    ad_seconds += time.monotonic() - t0
                 elif reopens < self.READING_REOPENS:
                     reopens += 1
                     if self._cz_enter_reader(f"cz_read_reopen{reopens}") is not None:
@@ -514,10 +602,12 @@ class CashzineApp(BaseApp):
                     self._cz_claim_panel_tiers("cz_read_tier", track="reading")
                 break
             if claim is not None:
-                last_progress = time.monotonic()
                 if self._cz_tap(claim, "cz_reader_claim"):
                     time.sleep(2.0)
+                    t0 = time.monotonic()
                     self._cz_claim_panel_tiers("cz_read_tier", track="reading")
+                    ad_seconds += time.monotonic() - t0
+                last_progress = time.monotonic()
                 if state.done_today("reading") or state.reading_today() >= rules.READING_DAILY_CAP:
                     break
         self.logger.event(
@@ -546,6 +636,9 @@ class CashzineApp(BaseApp):
         screen = None
         for index in range(6):
             screen = self._cz_panel_screen(f"{kind}_{index}")
+            if rules.more_video_dialog(screen):
+                self._cz_more_video(f"{kind}_more_{index}", screen, depth=1)
+                continue
             if rules.awarded(screen):
                 self._cz_count_award(screen, track, kind)
                 self._cz_after_award(f"{kind}_award_{index}")
@@ -616,16 +709,31 @@ class CashzineApp(BaseApp):
         if state.done_today("shorts"):
             self.logger.event("cz_shorts_all_claimed_skip", app=self.key)
             return
+        # Ready tiers sit on the Offer page: claim them first (phone 1.2.82).
+        self._cz_claim_offer_tiers("shorts", "cz_shorts")
         if self._cz_open_offer("cz_shorts") is None:
             return
-        found = self._cz_scroll_find("cz_shorts_find", 6, rules.shorts_entry)
+
+        def finder(snapshot):
+            if rules.offer_tasks_complete(snapshot, "shorts"):
+                return "complete"
+            return rules.shorts_entry(snapshot) or rules.shorts_extra_watch_now(snapshot)
+
+        found = self._cz_scroll_find("cz_shorts_find", 6, finder, quiet=True)
+        if found is not None and found[1] == "complete":
+            self.logger.event("cz_shorts_tasks_complete", app=self.key)
+            state.mark_done("shorts")
+            return
         if found is None:
+            self.logger.event("cz_not_found", app=self.key, label="cz_shorts_find")
             return
         if not self._cz_tap(found[1], "cz_shorts_entry"):
             return
         time.sleep(3.0)
         if not self._cz_shorts_play("cz_shorts_open"):
             return
+        self._entered.add("shorts")
+        shorts_cap = self._recheck_cap if self._recheck_cap is not None else self.SHORTS_MAX
         start = time.monotonic()
         paused_mark = self.control.paused_seconds
         paused_total = 0.0
@@ -637,11 +745,14 @@ class CashzineApp(BaseApp):
                 paused_mark = paused_now
             if self._limit_reached() or state.shorts_today() >= rules.SHORTS_DAILY_CAP or state.done_today("shorts"):
                 break
-            if time.monotonic() - start - paused_total >= self.SHORTS_MAX:
+            if time.monotonic() - start - paused_total >= shorts_cap:
                 self.logger.event("cz_shorts_time_cap", app=self.key)
                 break
             self._cz_pause(*self.SHORTS_WATCH)
             screen = self.capture(f"cz_shorts_{videos}")
+            if rules.more_video_dialog(screen):
+                self._cz_more_video(f"cz_shorts_more_{videos}", screen, depth=1)
+                continue
             if rules.awarded(screen):
                 self._cz_count_award(screen, "shorts", "cz_shorts")
                 self._cz_after_award(f"cz_shorts_award_{videos}")
@@ -695,6 +806,9 @@ class CashzineApp(BaseApp):
         )
 
     def _step_extra(self) -> None:
+        # Tiers first (no ad needed): their coins fill the extra cards' pools.
+        for kind in rules.EXTRA_CARD_KINDS:
+            self._cz_claim_offer_tiers(kind, f"cz_extra_{kind}")
         if self._videos_out():
             self.logger.event("cz_skip_no_video", app=self.key, step="extra")
             return
@@ -745,6 +859,34 @@ class CashzineApp(BaseApp):
     def _ad_timeout_for(self, activity: str | None) -> float:
         return getattr(self, "_ad_cap", self.AD_TOTAL_CAP)
 
+    def _skip_ad_controls(self, snapshot: Snapshot) -> bool:
+        return rules.is_own_screen(snapshot)
+
+    def _ad_frame_outcome(self, snapshot: Snapshot, elapsed: float, first: bool) -> str | None:
+        if first:
+            self._ad_saw_sdk = False
+            self._ad_left_more_video = False
+        if snapshot.foreground.package != self.package:
+            self._ad_saw_sdk = True
+            return None
+        # "Watch another video to earn extra" = the ad is over and paid; its X is
+        # not the ad's (phone 1.2.70). A dialog up before the ad is not the end.
+        if rules.more_video_dialog(snapshot):
+            if self._ad_left_more_video:
+                self.logger.event("ad_ended_more_video", app=self.key, elapsed=round(elapsed, 1))
+                return "ad_ended"
+        else:
+            self._ad_left_more_video = True
+        # Back on Cashzine's own page after an ad SDK page: the ad is over, even
+        # with the activity still reading AdActivity (phone 1.2.71).
+        own = rules.is_own_screen(snapshot)
+        if not own:
+            self._ad_saw_sdk = True
+        elif self._ad_saw_sdk and elapsed >= 4.0:
+            self.logger.event("ad_ended_own_page", app=self.key, elapsed=round(elapsed, 1))
+            return "ad_ended"
+        return None
+
     def _ad_frame_hook(self, snapshot: Snapshot) -> bool:
         card = rules.play_mini_card(snapshot)
         if card is None:
@@ -777,6 +919,8 @@ class CashzineApp(BaseApp):
             snapshot = self.capture(f"{label}_shade")
         package = snapshot.foreground.package
         if not package or package == self.package:
+            if rules.tapjoy_promo(snapshot):
+                return self._cz_close_tapjoy_promo(snapshot, label)
             return snapshot
         if self._is_users_app(package, snapshot.foreground.activity):
             self._yield_to_user(package)
@@ -839,9 +983,11 @@ class CashzineApp(BaseApp):
             time.sleep(1.5)
         return not rules.awarded(self.capture(f"{label}_award_closed"))
 
-    def _cz_after_award(self, label: str) -> None:
+    def _cz_after_award(self, label: str, allow_extra: bool = True) -> None:
         dialog = self.capture(f"{label}_award")
-        offer = rules.extra_ad_offer(dialog)
+        if not allow_extra:
+            self.logger.event("cz_extra_skipped", app=self.key, label=label, reason="no_doubling_left")
+        offer = rules.extra_ad_offer(dialog) if allow_extra else None
         if offer is not None and not self._videos_out():
             self.logger.event("cz_extra_offer", app=self.key, text=offer.text)
             if self._cz_tap(offer, "cz_extra_offer_tap"):
@@ -854,6 +1000,12 @@ class CashzineApp(BaseApp):
             snapshot = self.capture(f"{label}_home{attempt}")
             if rules.awarded(snapshot):
                 self._cz_close_awarded(f"{label}_home{attempt}")
+                continue
+            if rules.more_video_dialog(snapshot):
+                self._cz_more_video(f"{label}_more_{attempt}", snapshot, depth=1)
+                continue
+            if rules.tapjoy_promo(snapshot):
+                self._cz_close_tapjoy_promo(snapshot, f"{label}_home{attempt}")
                 continue
             if not rules.has_bottom_bar(snapshot) and self._cz_real_ad(snapshot):
                 self.logger.event("cz_home_ad", app=self.key, activity=snapshot.foreground.activity)
@@ -889,7 +1041,7 @@ class CashzineApp(BaseApp):
             time.sleep(2.0)
         return False
 
-    def _cz_open_invite(self, label: str) -> Snapshot | None:
+    def _cz_open_invite(self, label: str, keep_watch_dialog: bool = False) -> Snapshot | None:
         if not self._cz_home(f"{label}_home"):
             return None
         snapshot = self.capture(f"{label}_bar")
@@ -898,13 +1050,27 @@ class CashzineApp(BaseApp):
             self.logger.event("cz_invite_not_open", app=self.key)
             return None
         time.sleep(2.0)
-        snapshot = self.capture(f"{label}_invite")
+        snapshot = self._cz_screen(f"{label}_invite")
+        if snapshot is None:
+            self.logger.event("cz_invite_not_open", app=self.key)
+            return None
+        if not keep_watch_dialog and rules.is_watch_videos_dialog(snapshot):
+            snapshot = self._cz_dismiss_watch_dialog(snapshot, label)
         if not rules.on_invite_page(snapshot):
             self.logger.event("cz_invite_not_open", app=self.key)
             return None
         return snapshot
 
     def _cz_open_offer(self, label: str) -> Snapshot | None:
+        """Invite > Offer, tried twice: an ad on the way can open another app
+        (phone 1.2.80: reading was skipped for the whole main run)."""
+        page = self._cz_open_offer_once(label)
+        if page is not None or self.ad_trapped:
+            return page
+        self.logger.event("cz_offer_retry", app=self.key, label=label)
+        return self._cz_open_offer_once(f"{label}_retry")
+
+    def _cz_open_offer_once(self, label: str) -> Snapshot | None:
         snapshot = self._cz_open_invite(label)
         if snapshot is None:
             return None
@@ -920,7 +1086,7 @@ class CashzineApp(BaseApp):
             return None
         return snapshot
 
-    def _cz_scroll_find(self, label: str, pages: int, finder):
+    def _cz_scroll_find(self, label: str, pages: int, finder, quiet: bool = False):
         for page in range(pages + 1):
             snapshot = self.capture(f"{label}_p{page}")
             found = finder(snapshot)
@@ -932,7 +1098,8 @@ class CashzineApp(BaseApp):
             x = int(w * random.uniform(0.55, 0.75))
             self.adb.swipe(x, int(h * 0.70), x, int(h * 0.40), 450)
             self._cz_pause(1.2, 1.8)
-        self.logger.event("cz_not_found", app=self.key, label=label)
+        if not quiet:
+            self.logger.event("cz_not_found", app=self.key, label=label)
         return None
 
     def _cz_ad_reward(self, label: str, before: Snapshot, depth: int = 0, extra: bool = False) -> bool:
@@ -957,9 +1124,21 @@ class CashzineApp(BaseApp):
                 outcome = self.handle_ad(assume_ad=True)
             self.logger.event("cz_ad_outcome", app=self.key, label=label, outcome=outcome)
             after = self.capture(f"{label}_after")
-            success = rules.awarded(after) or outcome in ("awarded_at_once", "confirmed", "ad_closed", "ad_ended")
+            played = outcome in AD_PLAYED
+            # The +60 dialog's "My balance" rising proves the reward (phone 1.2.69);
+            # "Watch another video" comes up only once the ad paid (1.2.70).
+            was = rules.watch_dialog_balance(before)
+            now = rules.watch_dialog_balance(after)
+            balance_rose = was is not None and now is not None and now > was and played
+            more_video = rules.more_video_dialog(after)
+            success = (
+                rules.awarded(after)
+                or outcome in ("awarded_at_once", "confirmed", "ad_closed", "ad_ended")
+                or balance_rose
+                or (more_video and played)
+            )
             if success:
-                amount = rules.awarded_amount(after)
+                amount = rules.awarded_amount(after) or (now - was if balance_rose else None)
                 if self._result is not None:
                     self._reward_done(self._result, label)
                 self.logger.event("cz_reward", app=self.key, kind=label, amount=amount)
@@ -972,9 +1151,109 @@ class CashzineApp(BaseApp):
                     self._cz_after_award(label)
                 else:
                     self._cz_close_awarded(label)
+            elif more_video:
+                self._cz_more_video(label, after, depth + 1)
             return success
         finally:
             self._ad_cap = previous_cap
+
+    def _cz_more_video(self, label: str, dialog: Snapshot, depth: int) -> None:
+        """"Watch another video to earn extra N coins": press "Claim rewards" for
+        one more ad, at most MORE_VIDEO_MAX_DEPTH deep; past that, or with no
+        videos left, "Insist on exiting". Never leaves the dialog up."""
+        claim = rules.more_video_claim(dialog)
+        if claim is not None and depth <= self.MORE_VIDEO_MAX_DEPTH and not self._videos_out():
+            self.logger.event("cz_more_video", app=self.key, label=label, depth=depth)
+            self.logger.console(f"[{self.name}] CASHZINE：再看一支廣告（Claim rewards）")
+            self._cz_pause(0.8, 1.5)
+            if self._cz_tap(claim, "cz_more_video_claim"):
+                self._cz_ad_reward(f"{label}_more", dialog, depth=depth)
+        for attempt in range(2):
+            screen = self.capture(f"{label}_more_end_{attempt}")
+            if not rules.more_video_dialog(screen):
+                return
+            exit_button = rules.more_video_exit(screen)
+            if exit_button is not None:
+                self._cz_tap(exit_button, "cz_more_video_exit")
+            else:
+                self.adb.keyevent("BACK")
+            time.sleep(1.5)
+
+    def _cz_dismiss_watch_dialog(self, snapshot: Snapshot, label: str) -> Snapshot:
+        """Close the "+60 Watch videos" sheet over Invite if it is open."""
+        if not rules.is_watch_videos_dialog(snapshot):
+            return snapshot
+        close = rules.watch_dialog_close_button(snapshot)
+        if close is not None:
+            self._cz_tap(close, "cz_watch_dialog_close")
+        else:
+            self.adb.keyevent("BACK")
+        time.sleep(1.2)
+        return self.capture(f"{label}_watch_dismissed")
+
+    def _cz_close_tapjoy_promo(self, first: Snapshot, label: str) -> Snapshot | None:
+        """Close the Tapjoy promo: its round X, Back on the last try, never the
+        green button (phone 1.2.76). The screen after, or None if it stays."""
+        snapshot = first
+        for attempt in range(self.PROMO_CLOSE_ATTEMPTS):
+            if not rules.tapjoy_promo(snapshot):
+                if attempt:
+                    self.logger.event("cz_tapjoy_closed", app=self.key)
+                return snapshot
+            close = rules.tapjoy_promo_close(snapshot) if attempt < self.PROMO_CLOSE_ATTEMPTS - 1 else None
+            if close is not None:
+                self._cz_tap(close, "cz_tapjoy_close")
+            else:
+                self.logger.event("cz_tapjoy_back", app=self.key, attempt=attempt)
+                self.adb.keyevent("BACK")
+            time.sleep(1.5)
+            snapshot = self.capture(f"{label}_tapjoy_{attempt}")
+            package = snapshot.foreground.package
+            if package and package != self.package:
+                # The tap opened the offer wall or a store after all: go back.
+                self.logger.event("cz_tapjoy_left_app", app=self.key, package=package)
+                self.recover_to_app()
+                snapshot = self.capture(f"{label}_tapjoy_back_{attempt}")
+                if snapshot.foreground.package and snapshot.foreground.package != self.package:
+                    return None
+        if rules.tapjoy_promo(snapshot):
+            self.logger.event("cz_tapjoy_stuck", app=self.key)
+            self._notify_user("CASHZINE：Tapjoy 彈窗關不掉，請手動按下方的 ✕")
+            return None
+        self.logger.event("cz_tapjoy_closed", app=self.key)
+        return snapshot
+
+    def _cz_claim_offer_tiers(self, kind: str, label: str) -> int:
+        """Claim the ready tiers of "shorts" / "reading" right on the Offer page
+        (phone 1.2.82: they sat there as Claim all day, the +600 stayed at 0)."""
+        claimed = 0
+        award_kind = "cz_shorts_tier" if kind == "shorts" else "cz_read_tier"
+        for index in range(self.OFFER_TIER_CLAIMS):
+            self.control.checkpoint()
+            if self.ad_trapped or self._limit_reached():
+                break
+            if self._cz_open_offer(f"{label}_tiers_{index}") is None:
+                break
+            found = self._cz_scroll_find(
+                f"{label}_tier_find_{index}", 6, lambda s: rules.offer_tier_claim(s, kind), quiet=True
+            )
+            if found is None:
+                break
+            self._cz_pause(0.8, 1.6)
+            if not self._cz_tap(found[1], "cz_offer_tier_claim"):
+                break
+            time.sleep(2.0)
+            after = self._cz_screen(f"{label}_tier_after_{index}")
+            if after is None:
+                break
+            if not rules.awarded(after):
+                self.logger.event("cz_offer_tier_no_award", app=self.key, kind=kind)
+                break
+            claimed += 1
+            self._cz_count_award(after, "shorts" if kind == "shorts" else "reading", award_kind)
+            self._cz_after_award(f"{label}_tier_award_{index}")
+        self.logger.event("cz_offer_tiers_done", app=self.key, kind=kind, claimed=claimed)
+        return claimed
 
     def _cz_wait_dialog_gone(self, label: str, dialog: Snapshot) -> str | None:
         """After tapping the offer on an Awarded dialog: wait until the ad replaces it."""
