@@ -455,10 +455,50 @@ class BaseApp:
             return Target(text=line.text, bounds=line.bounds, score=100, source="info_dialog_close")
         return None
 
+    # Words of an app dialog whose only safe exit is a round ✕ icon above its
+    # text (AHEALTH 「聽聽好話」 survey, 12-17: its one button joins the survey).
+    # OCR cannot read the ✕, so it is found by image matching above the text.
+    x_dialog_terms: tuple[str, ...] = ()
+
+    def _find_x_dialog_close(self, snapshot: Snapshot) -> Target | None:
+        if not self.x_dialog_terms:
+            return None
+        width, height = self._dims(snapshot)
+        wanted = [normalize_loose(term) for term in self.x_dialog_terms if term]
+        lines = sorted(snapshot.ocr.lines, key=lambda line: line.bounds.y1)
+        anchor = next(
+            (
+                line for line in lines
+                if height * 0.15 <= line.center[1] <= height * 0.85
+                and any(term in normalize_loose(line.text) for term in wanted)
+            ),
+            None,
+        )
+        if anchor is None:
+            return None
+        # Walk up through the dialog's text block (lines close together).
+        top = anchor.bounds.y1
+        for line in reversed([item for item in lines if item.bounds.y1 < anchor.bounds.y1]):
+            if top - line.bounds.y2 > 160 or not (width * 0.05 <= line.center[0] <= width * 0.95):
+                break
+            top = line.bounds.y1
+        region = (int(width * 0.04), max(0, top - 330), int(width * 0.96), max(0, top - 10))
+        if region[3] - region[1] < 60:
+            return None
+        found = find_x_close(snapshot.image, width, height, regions=[region])
+        if not found:
+            self.logger.event("x_dialog_no_close", app=self.key, text=anchor.text)
+            return None
+        best = found[0]
+        return Target(text="[X]", bounds=best.bounds, score=round(best.score * 100), source="x_dialog_close")
+
     def _find_popup_target(self, snapshot: Snapshot) -> Target | None:
         info_close = self._find_info_dialog_close(snapshot)
         if info_close is not None:
             return info_close
+        x_close = self._find_x_dialog_close(snapshot)
+        if x_close is not None:
+            return x_close
         target = snapshot.find(self.popup_safe_terms, avoid=(), prefer_nodes=self.use_nodes)
         if target is None and self._has_dialog_context(snapshot):
             target = snapshot.find(
@@ -1588,6 +1628,8 @@ class BaseApp:
                 return True
         return False
 
+    own_banner_band = 0.9
+
     def _ad_evidence(self, snapshot: Snapshot) -> tuple[bool, str]:
         """Return (is_ad, reason). Evidence must be positive; close words alone are not enough."""
         activity = snapshot.foreground.activity.casefold()
@@ -1638,6 +1680,18 @@ class BaseApp:
 
         countdown = self._has_ad_countdown(snapshot)
         close_glyph = self._has_close_glyph(snapshot)
+        if package == self.package.casefold():
+            # On the app's own activity a small banner at the very bottom
+            # ("AD 中化裕民…" under AHEALTH's tab bar, run_20261217_105911) is not
+            # a full-screen ad: its AD / 廣告 does not count. A survey dialog
+            # hid the tab bar there, and the battery "98" read as a countdown.
+            _, height = self._dims(snapshot)
+            kept = [
+                line for line in snapshot.ocr.lines
+                if not (line.bounds.y1 >= height * self.own_banner_band and line.bounds.height <= height * 0.03)
+            ]
+            text = " ".join(line.text for line in kept).casefold()
+            loose = normalize_loose(" ".join(line.text for line in kept))
         has_ad_word = re.search(r"\bAD\b", text, re.IGNORECASE) is not None
         if (has_ad_word or any(normalize_loose(marker) in loose for marker in self.ad_markers if marker)) and (
             countdown or close_glyph

@@ -22,6 +22,9 @@ class AHealthApp(BaseApp):
         "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
     }
     alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告")
+    # 「聽聽好話」 survey dialog on the home page (run_20261217_105911): close it
+    # with its round ✕, never tap 「參與問卷調查」 (no points, opens a survey).
+    x_dialog_terms = ("本次問卷沒有點數", "參與問卷調查", "問卷沒有點數")
     done_terms = ("完成",)
     blocker_screens = {"睡眠模式已開啟": "AHEALTH 睡眠模式中，請手動按「我醒了」"}
     reward_terms = (
@@ -71,6 +74,7 @@ class AHealthApp(BaseApp):
         "影音",
         "觀看",
         "看影片",
+        "問卷",
     )
     chrome_terms = ("首頁", "健康年齡", "福利", "禮物商店")
     page_markers = ("付款記錄", "瀏覽遊戲", "玩遊戲賺取點數")
