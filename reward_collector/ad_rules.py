@@ -45,6 +45,76 @@ def is_play_store_endcard(snapshot: Snapshot) -> bool:
     return "skiptogoog" in normalize_loose(snapshot.text)
 
 
+# With no X after the grace, "» Skip to Google Play" is tapped (at most twice
+# per ad): the store opens, Back returns to the ad and its X shows (phone
+# 1.2.69 / 1.2.90). Google Play's own install sheet laid over the end card is
+# dismissed by a tap outside it first; that is not a Skip tap.
+MAX_PLAY_ENDCARD_TAPS = 2
+MAX_PLAY_SHEET_DISMISSALS = 2
+_PLAY_SHEET_INSTALL = ("Install", "安裝", "安装")
+_PLAY_SHEET_STATS = ("reviews", "Downloads", "則評論", "条评价", "次下載", "次下载")
+
+
+def find_play_endcard_button(snapshot: Snapshot, width: int, height: int):
+    """The "Skip to Google Play" line of an InMobi end card, or None."""
+    for line in snapshot.ocr.lines:
+        if "skiptogoog" not in normalize_loose(line.text):
+            continue
+        box = line.bounds
+        if box.width > 0 and box.height > 0 and box.x2 <= width and box.y2 <= height and box.area <= width * height * 0.15:
+            return line
+    return None
+
+
+def has_play_install_sheet(snapshot: Snapshot) -> bool:
+    loose = normalize_loose(snapshot.text)
+    return any(normalize_loose(w) in loose for w in _PLAY_SHEET_INSTALL) and any(
+        normalize_loose(w) in loose for w in _PLAY_SHEET_STATS
+    )
+
+
+# Google's "回答問題以獲得獎勵" survey in place of a rewarded video (phone 1.2.74):
+# never answered; its own 略過 / Skip is tapped, else Back after a few frames.
+_SURVEY_PROMPTS = (
+    "回答問題以獲得獎勵", "回答问题以获得奖励", "回答問題即可獲得獎勵", "問卷調查", "问卷调查",
+    "answer a question to get", "answer questions to get", "answer a question to earn", "survey",
+)
+_SURVEY_SKIP_BUTTONS = frozenset(
+    normalize_loose(w)
+    for w in ("略過", "略过", "跳過", "跳过", "略過問卷", "跳過問卷", "略過問卷調查", "skip", "skip survey")
+)
+MAX_SURVEY_SKIPS = 2
+MAX_SURVEY_BACKS = 2
+SURVEY_BACK_EVERY = 6
+
+
+def is_ad_survey(snapshot: Snapshot) -> bool:
+    loose = normalize_loose(snapshot.text)
+    return any(normalize_loose(p) in loose for p in _SURVEY_PROMPTS)
+
+
+def find_survey_skip(snapshot: Snapshot, width: int, height: int):
+    if not is_ad_survey(snapshot):
+        return None
+    for line in snapshot.ocr.lines:
+        box = line.bounds
+        if normalize_loose(line.text) in _SURVEY_SKIP_BUTTONS and 0 < box.area <= width * height * 0.02:
+            return line
+    return None
+
+
+# Moloco ads average 107 s and reach 138 s (phone 1.2.69): give them 150 s.
+MOLOCO_AD_TIMEOUT = 150.0
+# Meta's own controls (▶| next, X) sit in a thin bar at the top of the remote
+# ad; below it, after ~13 s, is the advertiser's web page whose translate
+# banner ⊗ / 「是」 were taken for the X (phone 1.2.78, LINE 散步趣 12-10).
+REMOTE_CONTROL_BAND = 0.10
+
+
+def in_remote_control_band(center_y: int, height: int) -> bool:
+    return height > 0 and center_y <= height * REMOTE_CONTROL_BAND
+
+
 # Mintegral's grey no-fill placeholder: "In-Stream Video" / "Click now for
 # details" and no reward countdown, paying nothing (phone BITWALK 2026-11-25:
 # 16 of 22 Mintegral ads). Leave after this long; stop the app after

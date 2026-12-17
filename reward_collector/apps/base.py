@@ -8,7 +8,7 @@ from pathlib import Path
 from ..action_gate import GatedAdb
 from ..adb import Adb, AdbError
 from ..ad_actions import is_next_ad_label
-from ..grey_buttons import NoRewardTracker, grey_verdict
+from ..grey_buttons import MIN_SAMPLES as GREY_MIN_SAMPLES, NoRewardTracker, grey_verdict
 from ..auto_resume import (
     MAX_AUTO_PAUSE,
     REASON_KEYGUARD,
@@ -21,7 +21,9 @@ from ..auto_resume import (
 from ..claim_rules import (
     REFUSAL_CLOSE_TERMS,
     find_exact,
+    is_claim_question,
     is_received_sheet,
+    success_text,
     received_sheet_recount,
     refusal_text,
 )
@@ -33,8 +35,19 @@ from ..ad_rules import (
     MINTEGRAL_PLACEHOLDER_WAIT,
     MOTION_PROGRESS_MAX,
     NO_PROGRESS_SECONDS,
+    MAX_PLAY_ENDCARD_TAPS,
+    MAX_PLAY_SHEET_DISMISSALS,
+    MAX_SURVEY_BACKS,
+    MAX_SURVEY_SKIPS,
+    MOLOCO_AD_TIMEOUT,
     PLAY_ENDCARD_GRACE,
+    SURVEY_BACK_EVERY,
     find_keep_watching,
+    find_play_endcard_button,
+    find_survey_skip,
+    has_play_install_sheet,
+    in_remote_control_band,
+    is_ad_survey,
     has_mintegral_reward_countdown,
     image_moved,
     is_mintegral_placeholder,
@@ -44,6 +57,7 @@ from ..ad_rules import (
     screen_signature,
 )
 from ..redirect import KNOWN_LAUNCHERS, classify_destination, is_unsafe_reward_text, should_block_redirect
+from ..redirect_judge import STORE_OR_BROWSER
 from ..redirect_judge import is_users_app
 from ..runlog import RunLog
 from ..ocr import OcrLine, OcrResult
@@ -733,13 +747,39 @@ class BaseApp:
         if hasattr(self.adb, "ad_host"):
             self.adb.ad_host = package
 
+    max_recover_store_backs = 2
+
     def recover_to_app(self) -> None:
         try:
             self.adb.launch(self.package)
-            self.adb.wait_for_package(self.package, timeout=8)
+            after = self.adb.wait_for_package(self.package, timeout=8)
+            package = getattr(after, "package", "") or ""
+            if package in STORE_OR_BROWSER:
+                self._leave_store_over_app(package)
             time.sleep(1.5)
         except AdbError as exc:
             self.logger.event("recover_error", app=self.key, error=str(exc))
+
+    def _leave_store_over_app(self, store: str) -> None:
+        """Google Play opened by an ad sits in the app's task, so launching the
+        app shows Play again (phone 1.2.90: 39 recover_to_app in a row). Back
+        returns to the ad below it; if not, Home and start the app afresh."""
+        for attempt in range(self.max_recover_store_backs):
+            self._authorize_back(store)
+            self.adb.keyevent("BACK")
+            now = self.adb.wait_for_package(self.package, timeout=8)
+            package = getattr(now, "package", "") or ""
+            self.logger.event(
+                "recover_store_back", app=self.key, package=store, attempt=attempt + 1,
+                returned=package == self.package,
+            )
+            if package == self.package or package not in STORE_OR_BROWSER:
+                return
+        self.logger.event("recover_store_fresh", app=self.key, package=store)
+        self.adb.keyevent("HOME")
+        time.sleep(0.8)
+        self.adb.restart_app(self.package)
+        self.adb.wait_for_package(self.package, timeout=8)
 
     attempt_grid = 60
     attempt_text_chars = 6
@@ -826,6 +866,13 @@ class BaseApp:
             return False
         text_boxes = [line.bounds for line in snapshot.ocr.lines if line.bounds != candidate.bounds]
         verdict = grey_verdict(image, candidate.bounds, text_boxes)
+        if verdict is not None and verdict.samples < GREY_MIN_SAMPLES:
+            # A tight OCR box on a round milestone (HAHAGO 2k/4k) leaves too few
+            # background pixels: look 20 px around it (phone 1.2.69).
+            b = candidate.bounds
+            pad = 20
+            wider = Bounds(max(0, b.x1 - pad), max(0, b.y1 - pad), min(image.size[0], b.x2 + pad), min(image.size[1], b.y2 + pad))
+            verdict = grey_verdict(image, wider, text_boxes) or verdict
         if verdict is None or not verdict.is_grey:
             return False
         self.logger.event(
@@ -1413,6 +1460,8 @@ class BaseApp:
             self.logger.event("joined", app=self.key, tab=tab)
 
     def after_reward(self, before: Snapshot, label: str, expect_ad: bool = False) -> str:
+        answered = getattr(self, "_answering_question", False)
+        self._answering_question = False
         time.sleep(self.settle_wait)
         snapshot = self.capture(label)
         self._last_after = snapshot
@@ -1494,6 +1543,18 @@ class BaseApp:
             time.sleep(1.2)
             self.recover_if_needed()
             return "blocked_web_page"
+        success = success_text(snapshot.ocr.text, before.ocr.text)
+        if success is not None and refusal_text(snapshot.ocr.text) is None:
+            # "簽到成功" fading in over the page (phone 1.2.71): a reward.
+            self.logger.console(f"[{self.name}] App 顯示「{success}」，算已領取")
+            self.logger.event("claim_success_text", app=self.key, message=success)
+            self._close_after_success(snapshot)
+            return "confirmed"
+        if is_claim_question(snapshot.ocr.text):
+            # Only the question opened; its own button (picked next) claims.
+            self.logger.event("claim_question", app=self.key)
+            self._answering_question = True
+            return "claim_question"
         if self._looks_like_dialog(snapshot):
             confirm = self._find_dialog_confirm(snapshot)
             if confirm is not None:
@@ -1515,7 +1576,22 @@ class BaseApp:
         after_text = normalize_loose(snapshot.text)
         if before_text and after_text and before_text == after_text:
             return "no_change"
+        if answered:
+            # The question's own button (HAHAGO 365 上傳步數, phone 1.2.73): the
+            # dialog closing is no proof; only the late answer decides.
+            self.logger.event("question_answered", app=self.key)
+            return "confirmed" if self._await_late_confirm(f"{label}_answer", before) else "changed"
         return "changed"
+
+    def _close_after_success(self, snapshot: Snapshot) -> None:
+        close = self._find_dialog_confirm(snapshot)
+        if close is None:
+            line = find_exact(snapshot.ocr.lines, REFUSAL_CLOSE_TERMS)
+            if line is not None and self._valid_tap_bounds(line.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
+                close = Target(text=line.text, bounds=line.bounds, score=100, source="success_close")
+        if close is not None:
+            self.adb.tap(*close.center)
+            time.sleep(1.0)
 
     # The app's own bottom tab bar must be visible: only the bottom band of the
     # screenshot counts, and at least this many distinct tab labels must be read.
@@ -1549,6 +1625,10 @@ class BaseApp:
 
     def _dialog_anchor(self, snapshot: Snapshot):
         """OCR line with a dialog word in the central area, or None."""
+        # A refusal notice ("已領取過", "已達成過") is never a reward dialog even
+        # though it may say "已領取" and have a 確認 button (phone 1.2.69).
+        if refusal_text(snapshot.ocr.text) is not None:
+            return None
         width, height = self._dims(snapshot)
         terms = set(self.dialog_terms)
         if self._has_app_chrome(snapshot):
@@ -1903,6 +1983,8 @@ class BaseApp:
     def _ad_timeout_for(self, activity: str | None) -> float:
         if "inmobi" in (activity or "").lower():
             return min(self.ad_timeout, self.inmobi_ad_timeout)
+        if "moloco" in (activity or "").lower():
+            return max(self.ad_timeout, MOLOCO_AD_TIMEOUT)
         return self.ad_timeout
 
     def _ad_frame_hook(self, snapshot: Snapshot) -> bool:
@@ -1946,6 +2028,12 @@ class BaseApp:
         keep_watch_taps = 0
         stuck_reason: str | None = None
         play_endcard_since: float | None = None
+        play_endcard_taps = 0
+        play_sheet_dismissals = 0
+        survey_frames = 0
+        survey_skips = 0
+        survey_backs = 0
+        moloco_extended = False
         saw_reward_countdown = False
         last_progress = start
         last_screen = ""
@@ -1989,6 +2077,9 @@ class BaseApp:
             # Per-ad cap (InMobi 60 s; apps such as CASHZINE set their own). The
             # default _ad_timeout_for returns ad_timeout, so other ads keep their deadline.
             deadline = min(deadline, segment_start + self._ad_timeout_for(foreground.activity))
+            if not moloco_extended and "moloco" in (foreground.activity or "").lower():
+                moloco_extended = True
+                deadline = max(deadline, segment_start + max(self.ad_timeout, MOLOCO_AD_TIMEOUT))
             if self._ad_frame_hook(snapshot):
                 continue
             remote_ad = is_remote_ad_surface(foreground.package, foreground.activity)
@@ -2042,6 +2133,26 @@ class BaseApp:
             if self._looks_like_ad(snapshot):
                 ad_seen = True
                 self._last_ad_frame_at = time.monotonic()
+
+            if ad_seen and is_ad_survey(snapshot):
+                survey_frames += 1
+                if survey_frames == 1:
+                    self.logger.console(f"[{self.name}] 廣告換成問卷，不作答，找略過")
+                    self.logger.event("ad_survey", app=self.key, elapsed=round(elapsed, 1))
+                width, height = self._dims(snapshot)
+                skip = find_survey_skip(snapshot, width, height)
+                if skip is not None and survey_skips < MAX_SURVEY_SKIPS:
+                    survey_skips += 1
+                    self.logger.event("ad_survey_skip", app=self.key, text=skip.text, center=skip.center)
+                    self.adb.tap(*skip.center)
+                    time.sleep(1.5)
+                    continue
+                if survey_frames % SURVEY_BACK_EVERY == 0 and survey_backs < MAX_SURVEY_BACKS:
+                    survey_backs += 1
+                    self.logger.event("ad_survey_back", app=self.key, count=survey_backs)
+                    self.adb.keyevent("BACK")
+                    time.sleep(1.5)
+                    continue
 
             keep = find_keep_watching(snapshot)
             if keep is not None and keep_watch_taps < MAX_KEEP_WATCH_TAPS:
@@ -2113,6 +2224,9 @@ class BaseApp:
 
             if ad_seen and elapsed >= self.ad_min_watch:
                 x_targets = [target for target in self._find_close_targets(snapshot) if target.center not in tried_x]
+                if remote_ad:
+                    # Meta ad in Facebook: only its top bar holds its controls.
+                    x_targets = [t for t in x_targets if in_remote_control_band(t.center[1], self._dims(snapshot)[1])]
                 for target in x_targets[:2]:
                     tried_x.add(target.center)
                     self.logger.console(f"[{self.name}] 偵測到廣告 [X]，關閉：{target.center}")
@@ -2144,6 +2258,10 @@ class BaseApp:
                 and self._next_click_allowed(ad_seen, elapsed)
             ):
                 next_targets = self._find_next_targets(snapshot)
+                if remote_ad:
+                    next_targets = [
+                        t for t in next_targets if in_remote_control_band(t.center[1], self._dims(snapshot)[1])
+                    ]
                 if next_targets:
                     target = next_targets[0]
                     if not self._valid_tap_bounds(target.bounds, size=self._dims(snapshot)):
@@ -2190,6 +2308,7 @@ class BaseApp:
                     button
                     for button in self._corner_buttons(snapshot)
                     if button.kind == "next" and button.center not in tried_skip
+                    and (not remote_ad or in_remote_control_band(button.center[1], self._dims(snapshot)[1]))
                 ]
                 if skips:
                     button = skips[0]
@@ -2213,10 +2332,39 @@ class BaseApp:
                     continue
 
             if ad_seen and is_play_store_endcard(snapshot):
+                width, height = self._dims(snapshot)
+                skip_line = find_play_endcard_button(snapshot, width, height)
+                if (
+                    skip_line is not None
+                    and play_sheet_dismissals < MAX_PLAY_SHEET_DISMISSALS
+                    and has_play_install_sheet(snapshot)
+                ):
+                    # Google Play's install sheet is over the end card: a tap
+                    # outside it (on Skip) only dismisses it (phone 1.2.90).
+                    play_sheet_dismissals += 1
+                    play_endcard_since = None
+                    self.logger.event("ad_play_sheet_dismiss", app=self.key, count=play_sheet_dismissals,
+                                      center=skip_line.center)
+                    self.adb.tap(*skip_line.center)
+                    time.sleep(2.0)
+                    last_progress = time.monotonic()
+                    continue
                 if play_endcard_since is None:
                     play_endcard_since = time.monotonic()
                     self.logger.event("ad_play_endcard", app=self.key)
                 elif time.monotonic() - play_endcard_since >= PLAY_ENDCARD_GRACE:
+                    if skip_line is not None and play_endcard_taps < MAX_PLAY_ENDCARD_TAPS:
+                        # No X after the grace: the store opens, Back (redirect
+                        # handling above) returns to the ad, whose X then shows.
+                        play_endcard_taps += 1
+                        play_endcard_since = None
+                        self.logger.console(f"[{self.name}] 只剩 Skip to Google Play，點一次讓 X 出現")
+                        self.logger.event("ad_play_endcard_tap", app=self.key, count=play_endcard_taps,
+                                          center=skip_line.center)
+                        self.adb.tap(*skip_line.center)
+                        time.sleep(2.5)
+                        last_progress = time.monotonic()
+                        continue
                     stuck_reason = "only Skip to Google Play left"
                     break
             else:
@@ -2409,8 +2557,9 @@ class BaseApp:
         time.sleep(1.0)
         return received
 
-    def _await_late_confirm(self, label: str) -> bool:
-        """A reward dialog that shows up shortly after the ad: confirm it."""
+    def _await_late_confirm(self, label: str, before: Snapshot | None = None) -> bool:
+        """A reward dialog that shows up shortly after the ad: confirm it.
+        A refusal ends the wait unpaid; a new success word counts (phone 1.2.73)."""
         waited = 0.0
         tries = 0
         while waited < self.LATE_CONFIRM_WAIT:
@@ -2420,6 +2569,19 @@ class BaseApp:
             snapshot = self.capture(f"{label}_{tries}")
             if snapshot.foreground.package and snapshot.foreground.package != self.package:
                 continue
+            refused = refusal_text(snapshot.ocr.text)
+            if refused is not None:
+                self.logger.event("claim_refused", app=self.key, message=refused, late=True)
+                closer = find_exact(snapshot.ocr.lines, REFUSAL_CLOSE_TERMS)
+                if closer is not None:
+                    self.adb.tap(*closer.center)
+                    time.sleep(1.0)
+                return False
+            success = success_text(snapshot.ocr.text, before.ocr.text if before is not None else None)
+            if success is not None:
+                self.logger.event("claim_success_text", app=self.key, message=success, late=True)
+                self._close_after_success(snapshot)
+                return True
             if not self._looks_like_dialog(snapshot):
                 continue
             confirm = self._find_dialog_confirm(snapshot)

@@ -38,6 +38,9 @@ SYSTEM_SURFACES = {
     "com.android.systemui",
     "miui.systemui.plugin",
     "com.android.intentresolver",
+    # HyperOS 音效 floating window (phone 1.2.71): taken for the foreground,
+    # every HAHAGO tab switch looked like the user leaving.
+    "com.miui.misound",
     "android",
     "com.google.android.permissioncontroller",
     "com.android.permissioncontroller",
