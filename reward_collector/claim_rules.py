@@ -53,7 +53,7 @@ def is_claim_question(page_text: str) -> bool:
 
 def is_received_sheet(lines_text: Iterable[str]) -> bool:
     """AHEALTH's "2p 已領取！" sheet."""
-    return any(RECEIVED_SHEET.search(text or "") for text in lines_text)
+    return any(RECEIVED_SHEET.search(normalize_loose(text or "")) for text in lines_text)
 
 
 def received_sheet_recount(outcome: str) -> str | None:

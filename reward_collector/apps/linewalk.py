@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -148,8 +149,16 @@ class LineWalkApp(BaseApp):
     @staticmethod
     def _coin_balance(snapshot: Snapshot) -> int | None:
         """Coin counter at the top left ("510"), if readable."""
+        width = snapshot.ocr.width or 1220
+        height = snapshot.ocr.height or 2712
+        min_y = height * 0.035
+        max_y = height * (260 / 2712)
+        min_x = width * (150 / 1220)
+        max_x = width * (500 / 1220)
         for line in snapshot.ocr.lines:
-            if line.bounds.y1 < 260 and 150 < line.bounds.x1 < 500:
+            if ":" in line.text or "：" in line.text:
+                continue
+            if min_y <= line.bounds.y1 < max_y and min_x < line.bounds.x1 < max_x:
                 digits = re.sub(r"\D", "", line.text)
                 if digits:
                     return int(digits)
@@ -491,7 +500,17 @@ class LineWalkApp(BaseApp):
                 entry_ads += 1
                 self.logger.console(f"[{self.name}] 抽抽樂：先看完入口廣告")
                 self.logger.event("lottery_entry_ad", app=self.key, count=entry_ads)
+                t0 = time.monotonic()
                 self.handle_ad(assume_ad=True)
+                started += time.monotonic() - t0
+                last_tap = time.monotonic()
+                snapshot = self.capture(f"lottery_open_after_ad{entry_ads}")
+                if self._lottery_buttons(snapshot) is not None:
+                    self.logger.event(
+                        "lottery_open_late", app=self.key, waited=round(time.monotonic() - started, 1),
+                        entry_ads=entry_ads, retaps=retaps,
+                    )
+                    return snapshot
         if self._lottery_buttons(snapshot) is None:
             self._screen_texts("lottery_open_failed_screen", snapshot)
             return None
@@ -500,7 +519,7 @@ class LineWalkApp(BaseApp):
     def _wait_lottery_result(self, label: str) -> Snapshot | None:
         """After tapping a draw button: get through ads / animation to the result."""
         start = time.monotonic()
-        tried_close: set[tuple[int, int]] = set()
+        tried_close: list[tuple[int, int]] = []
         index = 0
         while time.monotonic() - start < self.lottery_result_timeout:
             time.sleep(2.5)
@@ -525,9 +544,12 @@ class LineWalkApp(BaseApp):
                 # Only the round ✕ found in the image: OCR words such as the
                 # "取消" under "載入中…" would cancel the ad instead.
                 for target in self._find_close_targets(snapshot):
-                    if target.source not in ("corner_close", "image_x") or target.center in tried_close:
+                    if target.source not in ("corner_close", "image_x"):
                         continue
-                    tried_close.add(target.center)
+                    cx, cy = target.center
+                    if any(math.hypot(cx - tx, cy - ty) < 30 for tx, ty in tried_close):
+                        continue
+                    tried_close.append(target.center)
                     self.logger.console(f"[{self.name}] 關閉抽獎廣告：{target.center}")
                     self.logger.event("lottery_ad_close", app=self.key, center=target.center, source=target.source)
                     self.adb.tap(*target.center)

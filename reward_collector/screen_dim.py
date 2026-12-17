@@ -36,7 +36,6 @@ class ScreenDimmer:
         if self._saved is None:
             return
         mode, brightness = self._saved
-        self._saved = None
         try:
             if brightness and brightness != "null":
                 self.adb.shell("settings", "put", "system", "screen_brightness", brightness)
@@ -46,4 +45,5 @@ class ScreenDimmer:
             self._log("screen_restore_failed", error=str(exc))
             print("亮度還原失敗，請手動調整手機亮度", flush=True)
             return
+        self._saved = None
         self._log("screen_restored", mode=mode, brightness=brightness)

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import re
 import subprocess
 import sys
 import time
 import traceback
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from . import __version__
 from .adb import Adb, AdbError, connection_kind, find_adb, remember_endpoint
@@ -28,6 +34,47 @@ def stamp() -> str:
 
 
 KEEP_RUNS_DAYS = 7
+
+
+@dataclass
+class RunOptions:
+    apps: str = "all"
+    serial: str | None = None
+    connection: str = "auto"
+    out: str | None = None
+    quiet: bool = False
+    max_rewards: int | None = None
+    stop_after: int | None = None
+    dry_run: bool = False
+    no_notify: bool = False
+    dim: bool = False
+    scheduled: bool = False
+    telegram: bool = False
+    no_controls: bool = False
+    no_window: bool = False
+    keep_screenshots: bool = False
+
+    @classmethod
+    def from_namespace(cls, args: object) -> "RunOptions":
+        if isinstance(args, cls):
+            return args
+        return cls(
+            apps=getattr(args, "apps", "all"),
+            serial=getattr(args, "serial", None),
+            connection=getattr(args, "connection", "auto"),
+            out=getattr(args, "out", None),
+            quiet=bool(getattr(args, "quiet", False)),
+            max_rewards=getattr(args, "max_rewards", None),
+            stop_after=getattr(args, "stop_after", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            no_notify=bool(getattr(args, "no_notify", False)),
+            dim=bool(getattr(args, "dim", False)),
+            scheduled=bool(getattr(args, "scheduled", False)),
+            telegram=bool(getattr(args, "telegram", False)),
+            no_controls=bool(getattr(args, "no_controls", False)),
+            no_window=bool(getattr(args, "no_window", False)),
+            keep_screenshots=bool(getattr(args, "keep_screenshots", False)),
+        )
 
 
 def make_run_log(args: argparse.Namespace, prefix: str) -> RunLog:
@@ -253,17 +300,24 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_run(
-    args: argparse.Namespace,
+    args: argparse.Namespace | RunOptions,
     control: Control | None = None,
     on_started: "Callable[[Path, object], None] | None" = None,
+    on_progress: "Callable[[str, dict], None] | None" = None,
 ) -> int:
     """Run a collection.
 
     control: supplied by the window interface (its buttons drive it); otherwise
     one is created here with keyboard / floating window / control files.
     on_started(run_dir, device): called once the phone is connected.
+    on_progress(event_name, payload): optional structured RunLog event listener.
     """
-    logger = make_run_log(args, "run")
+    options = RunOptions.from_namespace(args)
+    logger = make_run_log(options, "run")
+    add_listener = getattr(logger, "add_listener", None)
+    remove_listener = getattr(logger, "remove_listener", None)
+    if on_progress is not None and callable(add_listener):
+        add_listener(on_progress)
     # Everything shown on screen is also kept in <run>/console.log, so a test run
     # at home can be read back afterwards.
     start_log = getattr(logger, "start_console_log", None)
@@ -271,13 +325,15 @@ def cmd_run(
     try:
         if log_path is not None:
             print(f"[紀錄] 執行過程同步寫入：{log_path}", flush=True)
-        return _cmd_run(args, logger, control, on_started)
+        return _cmd_run(options, logger, control, on_started)
     except BaseException as exc:
         if log_path is not None and not isinstance(exc, (KeyboardInterrupt, RunStopped)):
             print(f"[錯誤] {exc!r}", file=sys.stderr, flush=True)
             print(traceback.format_exc(), file=sys.stderr, flush=True)
         raise
     finally:
+        if on_progress is not None and callable(remove_listener):
+            remove_listener(on_progress)
         stop_log = getattr(logger, "stop_console_log", None)
         if callable(stop_log):
             stop_log()
@@ -303,9 +359,25 @@ GUARD_BUSY_POLL = 60
 SCHEDULED_IDLE_SECONDS = 180
 
 
-def _wait_scheduled_unlock(adb, logger) -> bool:
+def _sleep_interruptible(seconds: float, control: Control | None, step: float = 0.5) -> bool:
+    """Sleep up to ``seconds``; return False immediately if ``control.stopped`` becomes True."""
+    if seconds <= 0:
+        return not (control is not None and control.stopped)
+    deadline = time.monotonic() + seconds
+    while True:
+        if control is not None and control.stopped:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(step, remaining))
+
+
+def _wait_scheduled_unlock(adb, logger, control: Control | None = None) -> bool:
     waited = 0
     while True:
+        if control is not None and control.stopped:
+            return False
         try:
             locked = bool(adb.is_keyguard_locked())
         except Exception:  # noqa: BLE001
@@ -317,13 +389,16 @@ def _wait_scheduled_unlock(adb, logger) -> bool:
             return False
         if waited == 0:
             print("[排程] 手機鎖著，等你解鎖（最多 30 分鐘）", flush=True)
-        time.sleep(SCHEDULED_LOCK_POLL)
+        if not _sleep_interruptible(SCHEDULED_LOCK_POLL, control):
+            return False
         waited += SCHEDULED_LOCK_POLL
 
 
-def _wait_guard_idle(adb, logger, scheduled: bool) -> bool:
+def _wait_guard_idle(adb, logger, scheduled: bool, control: Control | None = None) -> bool:
     from .guard_coexist import guard_collecting
 
+    if control is not None and control.stopped:
+        return False
     if not guard_collecting(adb):
         return True
     print("手機守衛正在收取，PC 版不開始（避免兩邊搶畫面）", flush=True)
@@ -332,7 +407,8 @@ def _wait_guard_idle(adb, logger, scheduled: bool) -> bool:
         return False
     waited = 0
     while waited < SCHEDULED_WAIT_MAX:
-        time.sleep(GUARD_BUSY_POLL)
+        if not _sleep_interruptible(GUARD_BUSY_POLL, control):
+            return False
         waited += GUARD_BUSY_POLL
         if not guard_collecting(adb):
             return True
@@ -340,7 +416,7 @@ def _wait_guard_idle(adb, logger, scheduled: bool) -> bool:
     return False
 
 
-def _wait_phone_idle(monitor, logger) -> bool:
+def _wait_phone_idle(monitor, logger, control: Control | None = None) -> bool:
     """Scheduled runs start only after 3 minutes without a touch (max 30 minutes)."""
     if not getattr(monitor, "available", False):
         logger.event("scheduled_no_touch_check")
@@ -348,6 +424,8 @@ def _wait_phone_idle(monitor, logger) -> bool:
     started = time.monotonic()
     told = False
     while True:
+        if control is not None and control.stopped:
+            return False
         now = time.monotonic()
         last = getattr(monitor, "last_touch_at", 0.0) or 0.0
         quiet_since = last if last > started else started
@@ -359,87 +437,102 @@ def _wait_phone_idle(monitor, logger) -> bool:
         if not told:
             told = True
             print("[排程] 等手機 3 分鐘沒人操作後才開始", flush=True)
-        time.sleep(5)
+        if not _sleep_interruptible(5, control):
+            return False
 
 
 def _cmd_run(args, logger, control, on_started) -> int:
-    adb, device = connect(args, logger)
-    app_classes = resolve_apps(args.apps)
-    scheduled = bool(getattr(args, "scheduled", False))
-    if scheduled and not _wait_scheduled_unlock(adb, logger):
-        return 4
-    if not args.dry_run and not _wait_guard_idle(adb, logger, scheduled):
-        return 3
-    results = []
-    mode = "DRY-RUN" if args.dry_run else "執行"
-    print(f"{mode} on {device.serial}; output: {logger.root}")
-    if on_started is not None:
-        on_started(Path(logger.root), device)
-    if not args.dry_run:
-        print("注意：這會實際點擊獎勵/觀看廣告，可能消耗每日次數。")
-    no_controls = bool(getattr(args, "no_controls", False))
-    show_window = not bool(getattr(args, "no_window", False))
-    control_dir = app_root() / "control"
-    external_control = control is not None
-    if external_control:
-        control.logger = logger
-    else:
-        control = Control(
-            enabled=not no_controls,
-            logger=logger,
-            window=show_window,
-            control_dir=control_dir,
-        )
-    if external_control:
-        print("[控制] 使用視窗的 暫停／繼續／停止 按鈕", flush=True)
-    elif not no_controls:
-        print("[控制] P=暫停  R=繼續  S=停止（Ctrl+C 也可停止）", flush=True)
-        if show_window:
-            print("[控制] 也可以用畫面右上角「獎勵收取控制」視窗的 暫停／繼續／停止 按鈕", flush=True)
-        print(f"[控制] 或在 {control_dir} 建立 PAUSE 檔暫停（刪除即繼續）、建立 STOP 檔停止", flush=True)
-    from . import touch_monitor as tm_mod
-
-    monitor = tm_mod.TouchMonitor(adb, logger)
-    if monitor.start():
-        print("[觸控偵測] 已啟動", flush=True)
-    else:
-        print(f"[觸控偵測] {monitor.unavailable_reason}", flush=True)
-        print("觸控偵測無法使用，使用者操作手機時不會自動暫停", flush=True)
-    if scheduled:
-        if not _wait_phone_idle(monitor, logger):
-            monitor.stop()
-            control.close()
-            return 5
-        from .guard_coexist import recently_collected
-
-        kept = []
-        for app_cls in app_classes:
-            if recently_collected(runtime_root(), app_cls.key, time.time()):
-                print(f"[排程] {app_cls.name} 10 分鐘內收過，這次略過", flush=True)
-                logger.event("scheduled_skip_recent", app=app_cls.key)
-            else:
-                kept.append(app_cls)
-        app_classes = kept
+    monitor = None
     dimmer = None
-    if getattr(args, "dim", False) and not args.dry_run:
-        import atexit
-
-        from .screen_dim import ScreenDimmer
-
-        dimmer = ScreenDimmer(adb, logger)
-        if dimmer.dim():
-            print("[調暗] 收取期間把手機亮度調到最低，結束後還原", flush=True)
-        atexit.register(dimmer.restore)
+    atexit_registered = False
+    device = None
+    results: list[dict] = []
     stopped = False
     interrupted = False
     stop_after = getattr(args, "stop_after", None) or None
     total_rewards = 0
-    if stop_after:
-        print(f"[目標] 收滿 {stop_after} 個獎勵後停止", flush=True)
-    if not no_controls and hasattr(adb, "reconnect_handler"):
-        # A lost connection waits for the phone instead of ending the run.
-        adb.reconnect_handler = make_reconnect_handler(control, logger, getattr(device, "model", ""))
+    write_summary = False
     try:
+        external_control = control is not None
+        if external_control:
+            control.logger = logger
+        adb, device = connect(args, logger)
+        app_classes = resolve_apps(args.apps)
+        scheduled = bool(getattr(args, "scheduled", False))
+        if scheduled and not _wait_scheduled_unlock(adb, logger, control=control):
+            return 4
+        if not args.dry_run and not _wait_guard_idle(adb, logger, scheduled, control=control):
+            return 3
+        mode = "DRY-RUN" if args.dry_run else "執行"
+        print(f"{mode} on {device.serial}; output: {logger.root}")
+        if on_started is not None:
+            on_started(Path(logger.root), device)
+        if not args.dry_run:
+            print("注意：這會實際點擊獎勵/觀看廣告，可能消耗每日次數。")
+        no_controls = bool(getattr(args, "no_controls", False))
+        show_window = not bool(getattr(args, "no_window", False))
+        control_dir = app_root() / "control"
+        if not external_control:
+            control = Control(
+                enabled=not no_controls,
+                logger=logger,
+                window=show_window,
+                control_dir=control_dir,
+            )
+        if external_control:
+            print("[控制] 使用視窗的 暫停／繼續／停止 按鈕", flush=True)
+        elif not no_controls:
+            print("[控制] P=暫停  R=繼續  S=停止（Ctrl+C 也可停止）", flush=True)
+            if show_window:
+                print("[控制] 也可以用畫面右上角「獎勵收取控制」視窗的 暫停／繼續／停止 按鈕", flush=True)
+            print(f"[控制] 或在 {control_dir} 建立 PAUSE 檔暫停（刪除即繼續）、建立 STOP 檔停止", flush=True)
+        from . import touch_monitor as tm_mod
+
+        monitor = tm_mod.TouchMonitor(adb, logger)
+        if monitor.start():
+            print("[觸控偵測] 已啟動", flush=True)
+        else:
+            print(f"[觸控偵測] {monitor.unavailable_reason}", flush=True)
+            print("觸控偵測無法使用，使用者操作手機時不會自動暫停", flush=True)
+        if scheduled:
+            if not _wait_phone_idle(monitor, logger, control=control):
+                return 5
+            from .guard_coexist import recently_collected
+
+            kept = []
+            for app_cls in app_classes:
+                if recently_collected(runtime_root(), app_cls.key, time.time()):
+                    print(f"[排程] {app_cls.name} 10 分鐘內收過，這次略過", flush=True)
+                    logger.event("scheduled_skip_recent", app=app_cls.key)
+                else:
+                    kept.append(app_cls)
+            app_classes = kept
+        if getattr(args, "dim", False) and not args.dry_run:
+            import atexit
+
+            from .screen_dim import ScreenDimmer
+
+            dimmer = ScreenDimmer(adb, logger)
+            if dimmer.dim():
+                print("[調暗] 收取期間把手機亮度調到最低，結束後還原", flush=True)
+            atexit.register(dimmer.restore)
+            atexit_registered = True
+        if stop_after:
+            print(f"[目標] 收滿 {stop_after} 個獎勵後停止", flush=True)
+        if not no_controls and hasattr(adb, "reconnect_handler"):
+            # A lost connection waits for the phone instead of ending the run.
+            reconnect_kwargs: dict[str, object] = {}
+            restart_fn = getattr(monitor, "restart", None)
+            if callable(restart_fn):
+                try:
+                    if "on_reconnected" in inspect.signature(make_reconnect_handler).parameters:
+                        reconnect_kwargs["on_reconnected"] = restart_fn
+                except (TypeError, ValueError):
+                    pass
+            adb.reconnect_handler = make_reconnect_handler(
+                control, logger, getattr(device, "model", ""), **reconnect_kwargs
+            )
+        write_summary = True
         previous: dict | None = None
         for app_cls in app_classes:
             app_name = getattr(app_cls, "name", app_cls.__name__)
@@ -508,21 +601,28 @@ def _cmd_run(args, logger, control, on_started) -> int:
     finally:
         if dimmer is not None:
             dimmer.restore()
-        monitor.stop()
-        control.close()
-        # Written even on Ctrl+C or an unexpected error, so the run is never lost.
-        summary_payload = {
-            "mode": "dry-run" if args.dry_run else "run",
-            "device": device.serial,
-            "apps": results,
-            "stopped": stopped,
-            "interrupted": interrupted,
-            "stop_after": stop_after,
-            "total_rewards": total_rewards,
-        }
-        logger.summary(summary_payload)
-        if getattr(args, "telegram", False):
-            send_run_report(logger, summary_payload)
+            if atexit_registered:
+                import atexit
+
+                atexit.unregister(dimmer.restore)
+        if monitor is not None:
+            monitor.stop()
+        if control is not None:
+            control.close()
+        if write_summary and device is not None:
+            # Written even on Ctrl+C or an unexpected error, so the run is never lost.
+            summary_payload = {
+                "mode": "dry-run" if args.dry_run else "run",
+                "device": device.serial,
+                "apps": results,
+                "stopped": stopped,
+                "interrupted": interrupted,
+                "stop_after": stop_after,
+                "total_rewards": total_rewards,
+            }
+            logger.summary(summary_payload)
+            if getattr(args, "telegram", False):
+                send_run_report(logger, summary_payload)
     if not stopped:
         notify_no_rewards(results, bool(args.dry_run), bool(getattr(args, "no_notify", False)))
     failed = [item for item in results if item.get("errors")]
@@ -644,7 +744,10 @@ def interactive_menu() -> int:
     while True:
         try:
             raw_count = input("收取數量（直接按 Enter = 收到 App 沒得收為止；或輸入數字，例如 10）: ")
-        except (EOFError, KeyboardInterrupt):
+        except KeyboardInterrupt:
+            print("\n已取消")
+            return 130
+        except EOFError:
             raw_count = ""
         try:
             stop_after = parse_reward_count(raw_count)
@@ -653,18 +756,8 @@ def interactive_menu() -> int:
             print(f"錯誤：{exc}")
     print("收取數量：" + (f"收滿 {stop_after} 個就停" if stop_after else "收到 App 沒得收為止（或手動停止）"))
     print("開始全自動收取獎勵...")
-    args = argparse.Namespace(
+    args = RunOptions(
         apps=",".join(selected),
-        serial=None,
-        connection="auto",
-        out=None,
-        quiet=False,
-        max_rewards=None,
-        dry_run=False,
-        no_notify=False,
-        no_controls=False,
-        no_window=False,
-        keep_screenshots=False,
         stop_after=stop_after,
     )
     return cmd_run(args)

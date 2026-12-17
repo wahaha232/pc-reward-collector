@@ -7,6 +7,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -91,19 +92,30 @@ class OcrResult:
         wanted = [normalize_loose(term) for term in terms if term]
         if not wanted or not line.words:
             return line.bounds
+        spans: list[tuple[int, int, OcrWord]] = []
+        parts: list[str] = []
+        cursor = 0
+        for word in line.words:
+            norm = normalize_loose(word.text)
+            if not norm:
+                continue
+            end = cursor + len(norm)
+            spans.append((cursor, end, word))
+            parts.append(norm)
+            cursor = end
+        joined = "".join(parts)
         for term in sorted(wanted, key=len, reverse=True):
             for word in line.words:
                 if normalize_loose(word.text) == term:
                     return word.bounds
-            if len(term) > 1:
-                joined = ""
-                group: list[OcrWord] = []
-                for word in line.words:
-                    group.append(word)
-                    joined += normalize_loose(word.text)
-                    if term in joined:
-                        union = group[0].bounds
-                        for part in group[1:]:
+            if len(term) > 1 and joined:
+                pos = joined.find(term)
+                if pos >= 0:
+                    term_end = pos + len(term)
+                    overlapping = [word for start, end, word in spans if end > pos and start < term_end]
+                    if overlapping:
+                        union = overlapping[0].bounds
+                        for part in overlapping[1:]:
                             union = union.union(part.bounds)
                         return union
         return line.bounds
@@ -145,8 +157,11 @@ class OcrMatch:
 
 def parse_ocr_json(payload: str) -> OcrResult:
     data = json.loads(payload)
-    if isinstance(data, dict) and data.get("error"):
-        raise OcrImageError(str(data["error"]))
+    if isinstance(data, dict):
+        if data.get("fatal"):
+            raise OcrError(str(data["fatal"]))
+        if data.get("error"):
+            raise OcrImageError(str(data["error"]))
     lines: list[OcrLine] = []
     for raw_line in data.get("lines", []):
         bounds = Bounds(
@@ -216,7 +231,7 @@ def _preprocess_image(image_path: Path, scale: float) -> tuple[Path, int, int]:
                 Image.BILINEAR,
             )
         prepared = ImageOps.autocontrast(prepared)
-        target = image_path.with_name(f"{image_path.stem}.ocr{scale:g}.bmp")
+        target = image_path.with_name(f"{image_path.stem}.ocr{scale:g}.{uuid.uuid4().hex[:8]}.bmp")
         prepared.save(target)
     return target, original_width, original_height
 
@@ -277,12 +292,15 @@ class _OcrWorker:
         self._process: subprocess.Popen[str] | None = None
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._stderr: deque[str] = deque(maxlen=20)
+        self._stderr_lock = threading.Lock()
 
     def _start(self) -> None:
         if platform.system() != "Windows":
             raise OcrError("Windows OCR is only available on Windows")
         if not self.script.exists():
             raise OcrError(f"OCR bridge not found: {self.script}")
+        with self._stderr_lock:
+            self._stderr.clear()
         powershell = _powershell()
         process = subprocess.Popen(
             [
@@ -328,7 +346,8 @@ class _OcrWorker:
             for line in process.stderr:
                 value = line.strip()
                 if value:
-                    self._stderr.append(value)
+                    with self._stderr_lock:
+                        self._stderr.append(value)
         except (OSError, ValueError):
             pass
 
@@ -391,7 +410,8 @@ class _OcrWorker:
                     except (OSError, ValueError) as restart_exc:
                         last_error = restart_exc
                         break
-            stderr = " | ".join(self._stderr)
+            with self._stderr_lock:
+                stderr = " | ".join(list(self._stderr))
             raise OcrError(f"OCR worker failed: {last_error}" + (f" ({stderr})" if stderr else ""))
 
     def close(self) -> None:
@@ -428,6 +448,7 @@ def run_windows_ocr(image_path: Path, timeout: float = 90, scale: float = 1.0) -
         raise OcrError("Windows OCR is only available on Windows")
     if not OCR_SCRIPT.exists():
         raise OcrError(f"OCR bridge not found: {OCR_SCRIPT}")
+    image_path = Path(image_path).resolve()
     original_width = original_height = 0
     target = image_path
     if scale != 1.0:

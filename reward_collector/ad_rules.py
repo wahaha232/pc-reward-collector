@@ -164,6 +164,8 @@ def screen_signature(image_path) -> tuple[int, ...] | None:
         with Image.open(image_path) as image:
             gray = image.convert("L")
             width, height = gray.size
+            if width <= 0 or height <= 0:
+                return None
             return tuple(
                 gray.getpixel(
                     (

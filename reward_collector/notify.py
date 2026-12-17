@@ -13,7 +13,9 @@ TOAST_SCRIPT = resource_root() / "scripts" / "toast.ps1"
 
 def notify(title: str, message: str, timeout: float = 10) -> bool:
     """Show a Windows toast. The console line is the fallback on non-Windows hosts."""
-    print(f"[通知] {title}: {message}", flush=True)
+    safe_title = (title or "").strip() or "獎勵守衛"
+    safe_message = (message or "").strip() or "（無內容）"
+    print(f"[通知] {safe_title}: {safe_message}", flush=True)
     if platform.system() != "Windows" or not TOAST_SCRIPT.exists():
         return False
     powershell = shutil.which("powershell") or shutil.which("powershell.exe")
@@ -31,9 +33,9 @@ def notify(title: str, message: str, timeout: float = 10) -> bool:
                 "-File",
                 str(TOAST_SCRIPT),
                 "-Title",
-                title,
+                safe_title,
                 "-Message",
-                message,
+                safe_message,
             ],
             capture_output=True,
             timeout=timeout,

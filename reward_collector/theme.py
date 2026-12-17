@@ -7,7 +7,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-ICON_DIR = Path(__file__).resolve().parent / "assets" / "icon"
+from .paths import resource_root
+
+
+def _resolve_icon_dir() -> Path:
+    candidate = resource_root() / "reward_collector" / "assets" / "icon"
+    if candidate.is_dir():
+        return candidate
+    return Path(__file__).resolve().parent / "assets" / "icon"
+
+
+ICON_DIR = _resolve_icon_dir()
 ICON_ICO = ICON_DIR / "app.ico"
 ICON_PNG = ICON_DIR / "app.png"
 UI_FONT = "Microsoft JhengHei UI"
@@ -53,7 +63,8 @@ def palette(mode: str) -> dict[str, str]:
 def set_window_icon(window) -> None:
     """Gift icon in the title bar and taskbar (no-op if the file is missing)."""
     try:
-        if ICON_ICO.exists():
-            window.iconbitmap(default=str(ICON_ICO))
+        ico = ICON_ICO if ICON_ICO.exists() else _resolve_icon_dir() / "app.ico"
+        if ico.exists():
+            window.iconbitmap(default=str(ico))
     except Exception:  # noqa: BLE001 - icons are cosmetic
         pass

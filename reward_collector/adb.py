@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -206,8 +207,8 @@ class Adb:
         proc = self.run(["mdns", "services"], timeout=10)
         return parse_mdns_services(_decode(proc.stdout))
 
-    def connect(self, target: str) -> str:
-        proc = self.run(["connect", target], timeout=20)
+    def connect(self, target: str, timeout: float = 20) -> str:
+        proc = self.run(["connect", target], timeout=timeout)
         text = (_decode(proc.stdout) + _decode(proc.stderr)).strip()
         return text
 
@@ -222,7 +223,13 @@ class Adb:
             return []
         connected = []
         for target in load_known_endpoints(self.known_path):
-            text = self.connect(target).casefold()
+            try:
+                if type(self).connect is Adb.connect:
+                    text = self.connect(target, timeout=5).casefold()
+                else:
+                    text = self.connect(target).casefold()
+            except AdbError:
+                continue
             if "connected to" in text and "cannot" not in text and "failed" not in text:
                 connected.append(target)
         if connected:
@@ -347,10 +354,7 @@ class Adb:
         return "mWakefulness=Awake" in text or "mWakefulness=Interactive" in text
 
     def is_keyguard_locked(self) -> bool:
-        try:
-            text = self.shell("dumpsys", "window", timeout=15)
-        except AdbError:
-            return False
+        text = self.shell("dumpsys", "window", timeout=15)
         return keyguard_locked_from_dump(text)
 
     def wake(self) -> None:
@@ -389,24 +393,32 @@ class Adb:
         swiped = False
         while True:
             checkpoint()
-            if not self.is_screen_on():
-                self.shell("input", "keyevent", "KEYCODE_WAKEUP")
-                time.sleep(1)
-            if not self.is_keyguard_locked():
-                if told:
-                    notify("手機已解鎖，繼續執行")
-                return
+            try:
+                if not self.is_screen_on():
+                    self.shell("input", "keyevent", "KEYCODE_WAKEUP")
+                    time.sleep(1)
+                if not self.is_keyguard_locked():
+                    if told:
+                        notify("手機已解鎖，繼續執行")
+                    return
+            except AdbError:
+                time.sleep(poll)
+                continue
             try:
                 self.shell("wm", "dismiss-keyguard", timeout=10)
                 time.sleep(0.5)
             except AdbError:
                 pass
-            if not swiped and self.is_keyguard_locked():
-                swiped = True
-                width, height = self.screen_size()
-                self.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.25), 300)
-                time.sleep(0.8)
-            if not self.is_keyguard_locked():
+            try:
+                if not swiped and self.is_keyguard_locked():
+                    swiped = True
+                    width, height = self.screen_size()
+                    self.swipe(width // 2, int(height * 0.85), width // 2, int(height * 0.25), 300)
+                    time.sleep(0.8)
+                if not self.is_keyguard_locked():
+                    continue
+            except AdbError:
+                time.sleep(poll)
                 continue
             if not told:
                 told = True
@@ -430,7 +442,7 @@ class Adb:
         self.shell("input", "keyevent", key)
 
     def input_text(self, text: str) -> None:
-        escaped = text.replace(" ", "%s")
+        escaped = shlex.quote(text.replace(" ", "%s"))
         self.shell("input", "text", escaped)
 
     def launch(self, package: str) -> None:
@@ -480,7 +492,10 @@ class Adb:
             try:
                 self.shell(*args, timeout=20)
                 data = self.exec_out("cat", remote, timeout=20)
-                self.shell("rm", "-f", remote)
+                try:
+                    self.shell("rm", "-f", remote)
+                except AdbError:
+                    pass
                 if data.strip().startswith(b"<?xml"):
                     return _decode(data)
             except AdbError:
@@ -509,7 +524,8 @@ class Adb:
 
     def package_installed(self, package: str) -> bool:
         output = self.shell("pm", "list", "packages", package)
-        return f"package:{package}" in output
+        target = f"package:{package}"
+        return any(line.strip() == target for line in output.splitlines())
 
     def wlan_ip(self) -> str | None:
         commands = (

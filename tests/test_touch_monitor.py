@@ -1,4 +1,4 @@
-﻿import unittest
+import unittest
 
 from reward_collector.touch_monitor import find_touch_device, is_touch_down
 

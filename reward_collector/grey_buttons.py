@@ -9,6 +9,11 @@ import colorsys
 import statistics
 from dataclasses import dataclass
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - fallback when numpy is absent
+    np = None
+
 from .ui import Bounds, normalize_loose
 
 MAX_SATURATION = 0.15
@@ -44,16 +49,45 @@ def grey_verdict(image, bounds: Bounds, text_boxes=()) -> GreyVerdict | None:
         return None
     limit = bounds.area * 0.6
     boxes = [box for box in text_boxes if box.area <= limit]
-    rgb = image.convert("RGB")
-    pixels = rgb.load()
+    cropped = image.crop((x1, y1, x2, y2)).convert("RGB")
+    if np is not None:
+        arr = np.asarray(cropped, dtype=np.float32)
+        sub = arr[0::STEP, 0::STEP, :] / 255.0
+        ys = np.arange(y1, y2, STEP)
+        xs = np.arange(x1, x2, STEP)
+        mask = np.ones((len(ys), len(xs)), dtype=bool)
+        for box in boxes:
+            y_hit = (ys >= box.y1) & (ys < box.y2)
+            if not np.any(y_hit):
+                continue
+            x_hit = (xs >= box.x1) & (xs < box.x2)
+            if not np.any(x_hit):
+                continue
+            mask[np.ix_(y_hit, x_hit)] = False
+        v = sub.max(axis=2)
+        mn = sub.min(axis=2)
+        delta = v - mn
+        s = np.where(v > 0.0, delta / np.where(v > 0.0, v, 1.0), 0.0)
+        valid = mask & ~((s < WHITE_SATURATION) & (v >= WHITE_VALUE))
+        s_valid = s[valid]
+        v_valid = v[valid]
+        samples = int(s_valid.size)
+        if samples == 0:
+            return GreyVerdict(0, 0.0, 1.0)
+        grey = int(np.count_nonzero((s_valid <= MAX_SATURATION) & (v_valid >= DARK_VALUE)))
+        return GreyVerdict(samples, grey / samples, float(np.median(s_valid)))
+
+    pixels = cropped.load()
     samples = 0
     grey = 0
     saturations: list[float] = []
-    for y in range(y1, y2, STEP):
-        for x in range(x1, x2, STEP):
+    for dy in range(0, y2 - y1, STEP):
+        y = y1 + dy
+        for dx in range(0, x2 - x1, STEP):
+            x = x1 + dx
             if any(box.x1 <= x < box.x2 and box.y1 <= y < box.y2 for box in boxes):
                 continue
-            r, g, b = pixels[x, y][:3]
+            r, g, b = pixels[dx, dy][:3]
             _, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
             if s < WHITE_SATURATION and v >= WHITE_VALUE:
                 continue

@@ -3,8 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Sequence, TypeVar
 
 from .ui import Bounds
+
+_T = TypeVar("_T")
+VISION_BASE_WIDTH = 1220
+VISION_BASE_HEIGHT = 2712
 
 
 @dataclass(frozen=True)
@@ -42,15 +47,45 @@ class CornerButton:
         return self.bounds.center
 
 
+def _read_image(image_path: Path):
+    """Read an image as grayscale with Unicode-safe path handling on Windows."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    try:
+        raw = np.fromfile(str(image_path), dtype=np.uint8)
+        if raw.size == 0:
+            return None
+        return cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+    except (OSError, ValueError):
+        return None
+
+
+def _nms(items: Sequence[_T], min_dist: int, limit: int | None = None) -> list[_T]:
+    """Keep highest-scoring detections separated by at least ``min_dist`` px."""
+    kept: list[_T] = []
+    for item in sorted(items, key=lambda entry: entry.score, reverse=True):
+        cx, cy = item.center
+        if any(abs(cx - other.center[0]) < min_dist and abs(cy - other.center[1]) < min_dist for other in kept):
+            continue
+        kept.append(item)
+        if limit is not None and len(kept) >= limit:
+            break
+    return kept
+
+
+def _nms_distance(width: int, height: int) -> int:
+    return max(12, round(40 * min(width, height) / CORNER_TEMPLATE_BASE_WIDTH))
+
+
 @lru_cache(maxsize=16)
 def _load_template(name: str):
-    import cv2
-    import numpy as np
-
     path = TEMPLATE_DIR / name
     if not path.exists():
         return None
-    image = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    image = _read_image(path)
     if image is not None:
         image.flags.writeable = False
     return image
@@ -82,30 +117,28 @@ def find_template(
     """Best match (center, score) of an asset template inside region (x1, y1, x2, y2)."""
     try:
         import cv2
-        import numpy as np
     except ImportError:
         return None
     template = _load_template(name)
     if template is None:
         return None
-    try:
-        image = cv2.imdecode(np.fromfile(str(image_path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-    except (OSError, ValueError):
-        return None
+    image = _read_image(image_path)
     if image is None:
         return None
     x1, y1, x2, y2 = (max(0, int(v)) for v in region)
     roi = image[y1:y2, x1:x2]
+    th, tw = template.shape[:2]
     best: tuple[tuple[int, int], float] | None = None
     for factor in scales:
-        size = max(8, round(template.shape[1] * factor))
-        if roi.shape[0] <= size or roi.shape[1] <= size:
+        sw = max(8, round(tw * factor))
+        sh = max(8, round(th * factor))
+        if roi.shape[0] <= sh or roi.shape[1] <= sw:
             continue
-        scaled = cv2.resize(template, (size, size), interpolation=cv2.INTER_AREA)
+        scaled = cv2.resize(template, (sw, sh), interpolation=cv2.INTER_AREA)
         result = cv2.matchTemplate(roi, scaled, cv2.TM_CCOEFF_NORMED)
         _, score, _, location = cv2.minMaxLoc(result)
         if best is None or score > best[1]:
-            best = ((x1 + location[0] + size // 2, y1 + location[1] + size // 2), float(score))
+            best = ((x1 + location[0] + sw // 2, y1 + location[1] + sh // 2), float(score))
     if best is None or best[1] < threshold:
         return None
     return best
@@ -118,14 +151,9 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
     """
     try:
         import cv2
-        import numpy as np
     except ImportError:
         return []
-    try:
-        raw = np.fromfile(str(image_path), dtype=np.uint8)
-        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
-    except (OSError, ValueError):
-        return []
+    image = _read_image(image_path)
     if image is None:
         return []
     height, width = image.shape[:2]
@@ -136,6 +164,7 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
             template = _load_template(name)
             if template is None:
                 continue
+            th, tw = template.shape[:2]
             for region_index, (x1, y1, x2, y2) in enumerate(corner_regions(width, height)):
                 # X buttons may be top-left; >> skip arrows sit top-right.
                 if kind == "next" and region_index == 1:
@@ -143,23 +172,18 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
                 y_start = 0 if (region_index == 0 and name in CORNER_FROM_SCREEN_TOP) else y1
                 roi = image[y_start:y2, x1:x2]
                 for factor in (0.85, 1.0, 1.15):
-                    size = max(12, round(template.shape[1] * base * factor))
-                    if size >= roi.shape[0] or size >= roi.shape[1]:
+                    sw = max(12, round(tw * base * factor))
+                    sh = max(12, round(th * base * factor))
+                    if sh >= roi.shape[0] or sw >= roi.shape[1]:
                         continue
-                    scaled = cv2.resize(template, (size, size), interpolation=cv2.INTER_AREA)
+                    scaled = cv2.resize(template, (sw, sh), interpolation=cv2.INTER_AREA)
                     result = cv2.matchTemplate(roi, scaled, cv2.TM_CCOEFF_NORMED)
                     _, score, _, location = cv2.minMaxLoc(result)
                     if score < threshold:
                         continue
                     left, top = x1 + location[0], y_start + location[1]
-                    found.append(CornerButton(kind, Bounds(left, top, left + size, top + size), float(score)))
-    buttons: list[CornerButton] = []
-    for button in sorted(found, key=lambda item: item.score, reverse=True):
-        cx, cy = button.center
-        if any(abs(cx - other.center[0]) < 40 and abs(cy - other.center[1]) < 40 for other in buttons):
-            continue
-        buttons.append(button)
-    return buttons
+                    found.append(CornerButton(kind, Bounds(left, top, left + sw, top + sh), float(score)))
+    return _nms(found, _nms_distance(width, height))
 
 
 @lru_cache(maxsize=64)
@@ -233,18 +257,13 @@ def find_next_arrows(
     """Find icon-based >> / next-ad controls when OCR cannot read the glyphs."""
     try:
         import cv2
-        import numpy as np
     except ImportError:
         return []
-    try:
-        raw = np.fromfile(str(image_path), dtype=np.uint8)
-        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
-    except (OSError, ValueError):
-        return []
+    image = _read_image(image_path)
     if image is None:
         return []
+    img_h, img_w = image.shape[:2]
     if regions is None:
-        img_h, img_w = image.shape[:2]
         regions = next_arrow_regions(img_w, img_h)
 
     candidates: list[XClose] = []
@@ -274,17 +293,16 @@ def find_next_arrows(
                         -1,
                     )
 
-    filtered: list[XClose] = []
-    for candidate in sorted(candidates, key=lambda item: item.score, reverse=True):
-        center_x, center_y = candidate.center
-        if center_y < 100 or center_y > height - 80 or center_x < 30 or center_x > width - 20:
-            continue
-        if any(abs(center_x - other.center[0]) < 40 and abs(center_y - other.center[1]) < 40 for other in filtered):
-            continue
-        filtered.append(candidate)
-        if len(filtered) >= 4:
-            break
-    return filtered
+    margin_top = round(img_h * (100 / VISION_BASE_HEIGHT))
+    margin_bottom = round(img_h * (80 / VISION_BASE_HEIGHT))
+    margin_left = round(img_w * (30 / VISION_BASE_WIDTH))
+    margin_right = round(img_w * (20 / VISION_BASE_WIDTH))
+    in_bounds = [
+        candidate for candidate in candidates
+        if margin_top <= candidate.center[1] <= img_h - margin_bottom
+        and margin_left <= candidate.center[0] <= img_w - margin_right
+    ]
+    return _nms(in_bounds, _nms_distance(img_w, img_h), limit=4)
 
 
 def find_x_close(
@@ -304,18 +322,14 @@ def find_x_close(
     """
     try:
         import cv2
-        import numpy as np
     except ImportError:
         return []
-    try:
-        raw = np.fromfile(str(image_path), dtype=np.uint8)
-        image = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
-    except (OSError, ValueError):
-        return []
+    image = _read_image(image_path)
     if image is None:
         return []
+    img_h, img_w = image.shape[:2]
     if regions is None:
-        regions = corner_regions(width, height)
+        regions = corner_regions(img_w, img_h)
 
     candidates: list[XClose] = []
     for rx1, ry1, rx2, ry2 in regions:
@@ -345,12 +359,4 @@ def find_x_close(
                         -1,
                     )
 
-    filtered: list[XClose] = []
-    for candidate in sorted(candidates, key=lambda item: item.score, reverse=True):
-        center_x, center_y = candidate.center
-        if any(abs(center_x - other.center[0]) < 40 and abs(center_y - other.center[1]) < 40 for other in filtered):
-            continue
-        filtered.append(candidate)
-        if len(filtered) >= 5:
-            break
-    return filtered
+    return _nms(candidates, _nms_distance(img_w, img_h), limit=5)

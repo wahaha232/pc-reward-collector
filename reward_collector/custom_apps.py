@@ -8,7 +8,9 @@ known bottom tab bar). Built-in apps can be hidden: they leave the list and
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -48,7 +50,9 @@ def load(path: Path | None = None) -> tuple[set[str], list[CustomApp]]:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("not an object")
-    except (OSError, ValueError):
+    except OSError:
+        return set(), []
+    except ValueError:
         try:
             path.replace(path.with_name(path.name + ".bad"))
         except OSError:
@@ -83,7 +87,16 @@ def save(hidden: set[str], apps: list[CustomApp], path: Path | None = None) -> N
     path = path or store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"hidden": sorted(hidden), "apps": [asdict(app) for app in apps]}
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def split_terms(text: str) -> list[str]:

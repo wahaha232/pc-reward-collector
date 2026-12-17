@@ -16,17 +16,20 @@ KNOWN_BROWSERS = {
     "com.opera.mini.native",
     "com.sec.android.app.sbrowser",
     "com.miui.browser",
+    "com.mi.globalbrowser",
     "com.android.browser",
     "com.quark.browser",
     "com.UCMobile.intl",
     "com.heytap.browser",
     "com.vivo.browser",
+    "com.duckduckgo.mobile.android",
 }
 KNOWN_STORES = {
     "com.android.vending",
     "com.google.android.finsky",
     "com.huawei.appmarket",
     "com.xiaomi.market",
+    "com.xiaomi.mipicks",
     "com.sec.android.app.samsungapps",
     "com.oppo.market",
     "com.heytap.market",
@@ -34,6 +37,7 @@ KNOWN_STORES = {
     "com.amazon.venezia",
     "com.aptoide.partners",
 }
+STORE_OR_BROWSER: frozenset[str] = frozenset(KNOWN_BROWSERS | KNOWN_STORES)
 SYSTEM_SURFACES = {
     "com.android.systemui",
     "miui.systemui.plugin",
@@ -90,6 +94,20 @@ def register_device_system_packages(packages) -> None:
     """Remember the phone's real launcher and input methods for exact matching."""
     _DEVICE_SYSTEM_PACKAGES.clear()
     _DEVICE_SYSTEM_PACKAGES.update(pkg.strip() for pkg in packages if pkg and pkg.strip())
+
+
+def is_system_overlay(package: str | None) -> bool:
+    """Transient system surfaces or IMEs that are neither a user app nor the home launcher."""
+    value = (package or "").strip()
+    return bool(value) and (value in SYSTEM_SURFACES or value in KNOWN_IMES)
+
+
+def is_launcher_package(package: str | None) -> bool:
+    """True only for an actual home launcher, excluding system overlays and IMEs."""
+    value = (package or "").strip()
+    if not value or is_system_overlay(value):
+        return False
+    return value in KNOWN_LAUNCHERS or value in _DEVICE_SYSTEM_PACKAGES
 
 
 def classify_destination(package: str, source_package: str) -> str:

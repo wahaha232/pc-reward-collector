@@ -78,7 +78,8 @@ class Control:
     @property
     def pause_reason(self) -> str | None:
         """Source of the current pause (key / window / file / touch / user_left ...)."""
-        return self._pause_reason if self._paused.is_set() else None
+        with self._lock:
+            return self._pause_reason if self._paused.is_set() else None
 
     @property
     def status(self) -> str:
@@ -95,19 +96,21 @@ class Control:
             self.logger.event(name, **fields)
 
     def pause(self, source: str = "key") -> None:
-        if self._stop.is_set() or self._paused.is_set():
-            return
-        self._pause_reason = source
-        self._paused.set()
+        with self._lock:
+            if self._stop.is_set() or self._paused.is_set():
+                return
+            self._pause_reason = source
+            self._paused.set()
         print("\n[控制] 已暫停：按 R 或控制視窗的「繼續」恢復，S 或「停止」結束", flush=True)
         self._log("paused", source=source)
 
     def resume(self, source: str = "key") -> None:
-        if not self._paused.is_set():
-            return
-        reason = self._pause_reason
-        self._paused.clear()
-        self._pause_reason = None
+        with self._lock:
+            if not self._paused.is_set():
+                return
+            reason = self._pause_reason
+            self._paused.clear()
+            self._pause_reason = None
         self._remove_file(PAUSE_FILE)
         print("[控制] 繼續執行", flush=True)
         self._log("resumed", source=source)
@@ -115,10 +118,12 @@ class Control:
             self._log("auto_resumed", reason=source[len("auto_"):], paused_reason=reason)
 
     def stop(self, source: str = "key") -> None:
-        if self._stop.is_set():
-            return
-        self._stop.set()
-        self._paused.clear()
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._stop.set()
+            self._paused.clear()
+            self._pause_reason = None
         print("\n[控制] 收到停止指令，會在目前動作結束後停止", flush=True)
         self._log("stop_requested", source=source)
 
@@ -143,7 +148,8 @@ class Control:
                 raise RunStopped("stopped by user")
 
     def _poll_resume_check(self, paused_for: float) -> None:
-        reason = self._pause_reason
+        with self._lock:
+            reason = self._pause_reason if self._paused.is_set() else None
         if reason is None:
             return
         try:
@@ -159,17 +165,25 @@ class Control:
             self.resume(source="auto_" + answer)
 
     def close(self) -> None:
-        self._stop.set()
-        self._paused.clear()
-        self._closed.set()
+        with self._lock:
+            self._stop.set()
+            self._paused.clear()
+            self._pause_reason = None
+            self._closed.set()
+            threads = list(self._threads)
         self._remove_file(PAUSE_FILE)
         self._remove_file(STOP_FILE)
+        current = threading.current_thread()
+        for thread in threads:
+            if thread is not current and thread.is_alive():
+                thread.join(timeout=1.0)
 
     # --------------------------------------------------------------- keyboard
 
     def _spawn(self, target, name: str) -> None:
         thread = threading.Thread(target=target, name=name, daemon=True)
-        self._threads.append(thread)
+        with self._lock:
+            self._threads.append(thread)
         thread.start()
 
     def _start_keyboard(self) -> None:

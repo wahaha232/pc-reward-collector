@@ -17,3 +17,5 @@ __pycache__/
 *.ocr*.bmp
 # Remembered wireless-debugging addresses (per computer)
 known_devices.json
+# Local knowledge graph output
+graphify-out/

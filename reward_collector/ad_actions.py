@@ -58,11 +58,11 @@ NEXT_MAX_LABEL_LEN = 14
 
 
 def is_next_ad_label(text: str, content_desc: str = "", view_id: str = "") -> bool:
+    if is_store_cta(text, content_desc, view_id):
+        return False
     raw_values = (_compact(text), _compact(content_desc))
     if any(raw in NEXT_EXACT for raw in raw_values):
         return True
-    if is_store_cta(text, content_desc, view_id):
-        return False
     terms = [term.replace(" ", "") for term in NEXT_SUBSTRINGS]
     # A button label is short. Each value is judged on its own: the old check
     # (`len(label) > 24 and len(desc) > 24`) never fired when desc was empty, so

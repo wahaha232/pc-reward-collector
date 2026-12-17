@@ -50,7 +50,7 @@ class Snapshot:
         exact_terms: Sequence[str] = (),
     ) -> Target | None:
         if prefer_nodes and self.tree is not None:
-            match = self.tree.find(terms, avoid=avoid)
+            match = self.tree.find(terms, avoid=avoid, exact_terms=exact_terms)
             if match is not None:
                 node = match.node
                 return Target(
@@ -74,9 +74,9 @@ class Snapshot:
     ) -> list[Target]:
         results: list[Target] = []
         if prefer_nodes and self.tree is not None:
-            for match in self.tree.matches(terms, avoid=avoid):
-                labels = {target.text for target in results}
-                if match.node.label in labels:
+            for match in self.tree.matches(terms, avoid=avoid, exact_terms=exact_terms):
+                cx, cy = match.bounds.center
+                if any(abs(cx - target.center[0]) < 30 and abs(cy - target.center[1]) < 30 for target in results):
                     continue
                 results.append(
                     Target(

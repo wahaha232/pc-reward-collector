@@ -143,9 +143,11 @@ class UiTree:
         exact: bool = False,
         clickable_only: bool = False,
         avoid: Sequence[str] = (),
+        exact_terms: Sequence[str] = (),
     ) -> list[UiMatch]:
         wanted = [normalize_loose(term) for term in terms if term]
-        avoided = [normalize_loose(term) for term in avoid if term]
+        avoided = [norm for term in avoid if (norm := normalize_loose(term))]
+        exact_set = {norm for term in exact_terms if (norm := normalize_loose(term))}
         results: list[UiMatch] = []
         for node in self.nodes:
             if not node.enabled or node.bounds.area == 0:
@@ -156,7 +158,9 @@ class UiTree:
             label = normalize_loose(node.label)
             if not label:
                 continue
-            if any(term and term in label for term in avoided):
+            text_norm = normalize_loose(node.text)
+            desc_norm = normalize_loose(node.content_desc)
+            if any(term in text_norm or term in desc_norm for term in avoided):
                 continue
             score = 0
             for term in wanted:
@@ -164,7 +168,7 @@ class UiTree:
                     continue
                 if label == term:
                     score = max(score, 100)
-                elif exact:
+                elif exact or term in exact_set:
                     continue
                 elif label.startswith(term):
                     score = max(score, 70)
@@ -182,11 +186,12 @@ class UiTree:
         terms: Sequence[str],
         exact: bool = False,
         avoid: Sequence[str] = (),
+        exact_terms: Sequence[str] = (),
     ) -> UiMatch | None:
-        matches = self.matches(terms, exact=exact, clickable_only=True, avoid=avoid)
+        matches = self.matches(terms, exact=exact, clickable_only=True, avoid=avoid, exact_terms=exact_terms)
         if matches:
             return matches[0]
-        matches = self.matches(terms, exact=exact, clickable_only=False, avoid=avoid)
+        matches = self.matches(terms, exact=exact, clickable_only=False, avoid=avoid, exact_terms=exact_terms)
         return matches[0] if matches else None
 
     def texts(self) -> list[str]:
@@ -200,7 +205,7 @@ def best_terms_match(
     exact_terms: Iterable[str] = (),
 ) -> int:
     value = normalize_loose(label)
-    if any(normalize_loose(term) in value for term in avoid if term):
+    if any((norm := normalize_loose(term)) and norm in value for term in avoid if term):
         return 0
     exact = {normalize_loose(term) for term in exact_terms if term}
     score = 0

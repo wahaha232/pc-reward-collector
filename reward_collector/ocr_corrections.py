@@ -6,6 +6,9 @@ Only OCR text is corrected (node text is exact).
 """
 from __future__ import annotations
 
+import re
+from functools import lru_cache
+
 from .paths import resource_root
 
 _CACHE: list[tuple[str, str]] | None = None
@@ -27,11 +30,27 @@ def parse(text: str) -> list[tuple[str, str]]:
     return sorted(pairs, key=lambda pair: len(pair[0]), reverse=True)
 
 
-def apply(text: str, pairs: list[tuple[str, str]]) -> str:
+@lru_cache(maxsize=32)
+def _compile_pairs(pairs: tuple[tuple[str, str], ...]) -> tuple[re.Pattern[str], dict[str, str]] | None:
+    mapping: dict[str, str] = {}
     for wrong, right in pairs:
-        if wrong in text:
-            text = text.replace(wrong, right)
-    return text
+        if wrong and wrong not in mapping:
+            mapping[wrong] = right
+    if not mapping:
+        return None
+    ordered = sorted(mapping, key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(key) for key in ordered))
+    return pattern, mapping
+
+
+def apply(text: str, pairs: list[tuple[str, str]]) -> str:
+    if not text or not pairs:
+        return text
+    compiled = _compile_pairs(tuple(pairs))
+    if compiled is None:
+        return text
+    pattern, mapping = compiled
+    return pattern.sub(lambda match: mapping[match.group(0)], text)
 
 
 def load() -> list[tuple[str, str]]:

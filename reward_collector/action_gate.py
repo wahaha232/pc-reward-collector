@@ -15,6 +15,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+from .ad_rules import is_remote_ad_surface
+
 ALLOW = "allow"
 DENY = "deny"
 UNKNOWN = "unknown"
@@ -80,16 +82,21 @@ class GatedAdb:
         self._back_package = package
         self._back_until = time.monotonic() + BACK_AUTHORIZATION_SECONDS
 
-    def _foreground_package(self) -> str:
+    def _foreground(self) -> tuple[str, str]:
         try:
-            return self._adb.foreground().package or ""
+            fg = self._adb.foreground()
+            return (getattr(fg, "package", None) or ""), (getattr(fg, "activity", None) or "")
         except Exception:  # noqa: BLE001 - an unreadable foreground is "unknown"
-            return ""
+            return "", ""
+
+    def _foreground_package(self) -> str:
+        return self._foreground()[0]
 
     def _allowed(self, action: str, detail: dict) -> bool:
-        fg = self._foreground_package()
+        fg, activity = self._foreground()
         back_ok = self._back_package if time.monotonic() < self._back_until else None
-        decision = decide(action, fg, self._target, back_ok, self._protected, self.ad_host)
+        effective_ad_host = self.ad_host if (self.ad_host and is_remote_ad_surface(fg, activity)) else None
+        decision = decide(action, fg, self._target, back_ok, self._protected, effective_ad_host)
         if decision == ALLOW:
             return True
         self._logger.event(

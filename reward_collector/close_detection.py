@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .ui import Bounds, normalize_loose
@@ -157,7 +158,9 @@ def score_close(
     score = 0
     method = "NONE"
 
-    if text_value.casefold() in SYMBOL_TEXT or desc_value.casefold() in SYMBOL_TEXT:
+    sym_text = unicodedata.normalize("NFKC", text_value).casefold()
+    sym_desc = unicodedata.normalize("NFKC", desc_value).casefold()
+    if sym_text in SYMBOL_TEXT or sym_desc in SYMBOL_TEXT:
         score += 60
         method = "SYMBOL_TEXT"
 
@@ -188,7 +191,7 @@ def score_close(
 
     # An "x" read in the middle of an ad is usually a letter or logo (e.g. OKX), not
     # a close control; symbols must sit at the edge like close words do.
-    if method in ("SYMBOL_TEXT", "TEXT_KEYWORD", "DESCRIPTION_KEYWORD", "TEXT_HINT") and not _edge_zone(
+    if method in ("SYMBOL_TEXT", "TEXT_KEYWORD", "DESCRIPTION_KEYWORD", "TEXT_HINT", "VIEW_ID") and not _edge_zone(
         bounds, screen_width, screen_height
     ):
         return CloseScore(False, score, "REJECTED_NOT_EDGE")

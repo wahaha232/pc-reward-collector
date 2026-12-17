@@ -13,6 +13,7 @@ from .runlog import RunLog
 
 RETRY_SECONDS = 3.0
 REMIND_SECONDS = 60.0
+CONNECT_TIMEOUT = 5.0
 
 
 def find_same_device(adb: Adb, known_model: str = "") -> str | None:
@@ -23,11 +24,11 @@ def find_same_device(adb: Adb, known_model: str = "") -> str | None:
     """
     old = adb.serial or ""
     if old and ":" in old and "_adb-tls" not in old:
-        adb.raw(["connect", old], timeout=10)
+        adb.raw(["connect", old], timeout=CONNECT_TIMEOUT)
     proc = adb.raw(["mdns", "services"], timeout=8)
     if proc is not None:
         for target in parse_mdns_services(_decode(proc.stdout)):
-            adb.raw(["connect", target], timeout=10)
+            adb.raw(["connect", target], timeout=CONNECT_TIMEOUT)
     proc = adb.raw(["devices", "-l"], timeout=8)
     if proc is None:
         return None
@@ -51,6 +52,7 @@ def make_reconnect_handler(
     logger: RunLog | None,
     known_model: str = "",
     sleep: Callable[[float], None] = time.sleep,
+    on_reconnected: Callable[[], None] | None = None,
 ) -> Callable[[Adb], None]:
     nesting = {"depth": 0}
 
@@ -95,6 +97,12 @@ def make_reconnect_handler(
                 except AdbError as exc:
                     if logger is not None:
                         logger.event("device_usable_check_error", error=str(exc))
+                if on_reconnected is not None:
+                    try:
+                        on_reconnected()
+                    except Exception as exc:  # noqa: BLE001 - callback failure must not break reconnect
+                        if logger is not None:
+                            logger.event("device_reconnected_callback_error", error=str(exc))
         finally:
             nesting["depth"] -= 1
 

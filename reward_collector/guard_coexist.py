@@ -36,8 +36,15 @@ def guard_collecting(adb, now_epoch: float | None = None) -> bool:
         mtime = float(adb.shell("stat", "-c", "%Y", f"{run}/events.jsonl").strip())
     except Exception:  # noqa: BLE001
         return False
-    now = time.time() if now_epoch is None else now_epoch
-    return now - mtime <= ACTIVE_SECONDS
+    if now_epoch is None:
+        try:
+            now = float(adb.shell("date", "+%s").strip())
+        except Exception:  # noqa: BLE001
+            now = time.time()
+    else:
+        now = now_epoch
+    delta = now - mtime
+    return -5 <= delta <= ACTIVE_SECONDS
 
 
 def recently_collected(runtime_root: Path, app_key: str, now: float, window: float = 600) -> bool:
@@ -58,6 +65,13 @@ def recently_collected(runtime_root: Path, app_key: str, now: float, window: flo
             continue
         if data.get("mode") == "dry-run":
             continue
-        if any(isinstance(item, dict) and item.get("app") == app_key for item in data.get("apps") or []):
+        run_aborted = bool(data.get("interrupted") or data.get("stopped"))
+        for item in data.get("apps") or []:
+            if not isinstance(item, dict) or item.get("app") != app_key:
+                continue
+            rewards = int(item.get("rewards") or 0)
+            has_errors = bool(item.get("errors"))
+            if has_errors or (run_aborted and rewards == 0):
+                continue
             return True
     return False

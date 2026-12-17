@@ -1,16 +1,20 @@
 param(
-    [Parameter(Mandatory = $true)][string]$Title,
-    [Parameter(Mandatory = $true)][string]$Message
+    [Parameter(Mandatory = $false)][AllowEmptyString()][string]$Title = "",
+    [Parameter(Mandatory = $false)][AllowEmptyString()][string]$Message = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($Title) -and [string]::IsNullOrWhiteSpace($Message)) {
+    exit 0
+}
 
 try {
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 
-    $safeTitle = [System.Security.SecurityElement]::Escape($Title)
-    $safeMessage = [System.Security.SecurityElement]::Escape($Message)
+    $safeTitle = if ($null -eq $Title) { "" } else { [System.Security.SecurityElement]::Escape($Title) }
+    $safeMessage = if ($null -eq $Message) { "" } else { [System.Security.SecurityElement]::Escape($Message) }
     $template = @"
 <toast duration="long">
   <visual>

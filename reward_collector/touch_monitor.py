@@ -1,4 +1,4 @@
-﻿"""真人觸控偵測模組（getevent）"""
+"""真人觸控偵測模組（getevent）"""
 import re
 import subprocess
 import time
@@ -9,22 +9,18 @@ from .adb import Adb
 
 
 def find_touch_device(getevent_pl_output: str) -> Optional[str]:
-    """從 getevent -l 輸出中找到第一個含 ABS_MT_POSITION_X 的觸控裝置路徑。"""
-    in_device_block = False
+    """從 getevent -pl 輸出中找到第一個含 ABS_MT_POSITION_X 的觸控裝置路徑。"""
     device_path: Optional[str] = None
 
-    for line in getevent_pl_output.splitlines():
-        line = line.strip()
+    for raw_line in getevent_pl_output.splitlines():
+        line = raw_line.strip()
         if line.startswith("add device"):
-            in_device_block = True
             device_path = None
-            match = re.match(r"add device \d+: ([\S]+)", line)
+            match = re.match(r"add device \d+:\s*(\S+)", line)
             if match:
                 device_path = match.group(1)
-        elif in_device_block and line.startswith("events:"):
-            if device_path and "ABS_MT_POSITION_X" in line:
-                return device_path
-            in_device_block = False
+        elif device_path and "ABS_MT_POSITION_X" in line:
+            return device_path
 
     return None
 
@@ -68,6 +64,7 @@ class TouchMonitor:
             self.logger.event(event, **kwargs)
 
     def start(self) -> bool:
+        self.stop()
         try:
             output = self.adb.shell("getevent", "-pl", timeout=10)
             device = find_touch_device(output)
@@ -78,32 +75,37 @@ class TouchMonitor:
                 return False
 
             cmd = self.adb._cmd(["shell", "getevent", "-l", device])
-            self._process = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 text=True,
                 errors="replace",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            self._process = proc
 
-            def reader():
+            def reader(process: subprocess.Popen):
                 try:
-                    for line in self._process.stdout:
-                        if is_touch_down(line):
-                            now = time.monotonic()
-                            if now - self._last_touch_ts >= 0.3:
-                                self.touches += 1
-                                self.last_touch_at = now
-                                self._last_touch_ts = now
-                except Exception:
+                    stdout = process.stdout
+                    if stdout is not None:
+                        for line in stdout:
+                            if is_touch_down(line):
+                                now = time.monotonic()
+                                if now - self._last_touch_ts >= 0.3:
+                                    self.touches += 1
+                                    self.last_touch_at = now
+                                    self._last_touch_ts = now
+                except (OSError, ValueError):
                     pass
                 finally:
-                    self.available = False
-                    self._log("touch_monitor_unavailable", reason="process_ended")
+                    if self._process is process:
+                        self.available = False
+                        self._log("touch_monitor_unavailable", reason="process_ended")
 
-            self._daemon = threading.Thread(target=reader, daemon=True)
+            self._daemon = threading.Thread(target=reader, args=(proc,), daemon=True)
             self._daemon.start()
+            self.unavailable_reason = None
             self.available = True
             self._log("touch_monitor_started", device=device)
             return True
@@ -114,16 +116,36 @@ class TouchMonitor:
             return False
 
     def stop(self):
-        if self._process:
-            self._process.terminate()
+        proc = self._process
+        self._process = None
+        self.available = False
+        if proc is not None:
             try:
-                self._process.wait(timeout=2)
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self._process.kill()
-                self._process.wait()
-            self._process = None
-        if self._daemon:
-            self._daemon = None
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except (OSError, ValueError):
+                    pass
+        daemon = self._daemon
+        self._daemon = None
+        if daemon is not None and daemon is not threading.current_thread():
+            daemon.join(timeout=1)
+
+    def restart(self) -> bool:
+        """停止既有的 getevent 行程並重新啟動（例如手機斷線重連後）。"""
+        self.stop()
+        return self.start()
 
     def touched_since(self, t: float) -> bool:
         return self.last_touch_at > t and t >= 0
@@ -134,7 +156,7 @@ if __name__ == "__main__":
     from reward_collector import adb as adb_mod
 
     adb_inst = adb_mod.Adb()
-    adb_inst.connect()
+    adb_inst.pick_device()
     tm = TouchMonitor(adb_inst)
     if tm.start():
         print("觸控偵測已啟動。按 Ctrl+C 停止。")

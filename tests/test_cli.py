@@ -7,6 +7,11 @@ from reward_collector.cli import main, notify_no_rewards, parse_app_choice
 
 class MenuChoiceTest(unittest.TestCase):
     # S30: CASHZINE is the first app, so every number moved up by one.
+    def setUp(self):
+        patcher = patch("reward_collector.custom_apps.load", return_value=(set(), []))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_single_number(self):
         self.assertEqual(parse_app_choice("1"), ["cashzine"])
         self.assertEqual(parse_app_choice("2"), ["hahago"])

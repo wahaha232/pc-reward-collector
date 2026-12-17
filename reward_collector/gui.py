@@ -8,16 +8,18 @@ as before (live progress stays visible in CMD) and copied into the window log.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import queue
 import re
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from .apps import all_apps
-from .cli import MAX_REWARD_COUNT, cmd_doctor, cmd_run
+from .cli import MAX_REWARD_COUNT, RunOptions, cmd_doctor, cmd_run
 from .control import Control, RunStopped
 from .paths import app_root, runtime_root
 from .screen import latest_screenshot
@@ -32,31 +34,85 @@ REWARD_RE = re.compile(r"\[([^\]\n]+)\]\s*已收取獎勵\s+(\d+)")
 
 
 class StreamTee:
-    """Writes to the original stream (CMD window) and copies text to a queue."""
+    """Writes to the original stream (CMD window) and copies text to a queue.
+
+    Also supports attaching an optional run console.log file so background threads
+    do not overwrite or restore global ``sys.stdout`` / ``sys.stderr``.
+    """
 
     def __init__(self, original, sink: "queue.Queue[tuple[str, object]]"):
         self.original = original
         self.sink = sink
         self.encoding = getattr(original, "encoding", "utf-8") or "utf-8"
         self.errors = getattr(original, "errors", "replace")
+        self._lock = threading.Lock()
+        self._log_file = None
+        self._log_lock: threading.Lock | None = None
+        self._at_line_start = True
+
+    def attach_console_log(self, log_file, lock: threading.Lock | None = None) -> None:
+        with self._lock:
+            self._log_file = log_file
+            self._log_lock = lock
+            self._at_line_start = True
+
+    def detach_console_log(self, log_file=None) -> None:
+        with self._lock:
+            if log_file is None or self._log_file is log_file:
+                self._log_file = None
+                self._log_lock = None
+                self._at_line_start = True
 
     def write(self, text: str) -> int:
-        if self.original is not None:
-            try:
-                self.original.write(text)
-                self.original.flush()
-            except (OSError, ValueError, UnicodeError):
-                pass
+        with self._lock:
+            if self.original is not None:
+                try:
+                    self.original.write(text)
+                    self.original.flush()
+                except (OSError, ValueError, UnicodeError):
+                    pass
+            log_file = self._log_file
+            log_lock = self._log_lock
+            if log_file is not None and text:
+                out = []
+                for chunk in text.splitlines(keepends=True):
+                    if self._at_line_start and chunk.strip():
+                        out.append(datetime.now().strftime("%H:%M:%S "))
+                    out.append(chunk)
+                    self._at_line_start = chunk.endswith("\n")
+                stamped = "".join(out)
+                try:
+                    if log_lock is not None:
+                        with log_lock:
+                            log_file.write(stamped)
+                            log_file.flush()
+                    else:
+                        log_file.write(stamped)
+                        log_file.flush()
+                except (OSError, ValueError, UnicodeError):
+                    pass
         if text:
             self.sink.put(("log", text))
         return len(text)
 
     def flush(self) -> None:
-        if self.original is not None:
-            try:
-                self.original.flush()
-            except (OSError, ValueError):
-                pass
+        with self._lock:
+            if self.original is not None:
+                try:
+                    self.original.flush()
+                except (OSError, ValueError):
+                    pass
+            log_file = self._log_file
+            log_lock = self._log_lock
+            if log_file is not None:
+                try:
+                    if log_lock is not None:
+                        with log_lock:
+                            log_file.flush()
+                    else:
+                        log_file.flush()
+                except (OSError, ValueError):
+                    pass
 
     def isatty(self) -> bool:
         return False
@@ -77,21 +133,15 @@ def build_run_args(
     connection: str = "auto",
     keep_screenshots: bool = False,
     serial: str | None = None,
-) -> argparse.Namespace:
+) -> RunOptions:
     if not apps:
         raise ValueError("請至少勾選一個 App")
     if stop_after is not None and not (1 <= stop_after <= MAX_REWARD_COUNT):
         raise ValueError(f"收取數量要在 1～{MAX_REWARD_COUNT} 之間")
-    return argparse.Namespace(
+    return RunOptions(
         apps=",".join(apps),
         serial=serial,
         connection=connection,
-        out=None,
-        quiet=False,
-        max_rewards=None,
-        dry_run=False,
-        no_notify=False,
-        no_controls=False,
         no_window=True,
         stop_after=stop_after,
         keep_screenshots=keep_screenshots,
@@ -133,12 +183,15 @@ class RewardGui:
         self.events: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self.control: Control | None = None
         self.worker: threading.Thread | None = None
+        self.doctor_worker: threading.Thread | None = None
+        self._doctor_running = False
         self.run_dir: Path | None = None
         self.started_at = 0.0
         self.paused_since: float | None = None
         self.paused_total = 0.0
         self.rewards = 0
         self.app_rewards: dict[str, int] = {}
+        self._structured_progress = False
         self.closing = False
         self._preview_path: Path | None = None
         self._preview_mtime = 0.0
@@ -328,10 +381,14 @@ class RewardGui:
     def running(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
 
+    @property
+    def doctor_running(self) -> bool:
+        return self._doctor_running or (self.doctor_worker is not None and self.doctor_worker.is_alive())
+
     def start(self) -> None:
         from tkinter import messagebox
 
-        if self.running:
+        if self.running or self.doctor_running:
             return
         try:
             args = build_run_args(
@@ -347,7 +404,8 @@ class RewardGui:
         self.control = Control(enabled=True, window=False, control_dir=app_root() / "control")
         self.run_dir = None
         self.rewards = 0
-        self.app_rewards: dict[str, int] = {}
+        self.app_rewards = {}
+        self._structured_progress = False
         self.started_at = time.monotonic()
         self.paused_total = 0.0
         self.paused_since = None
@@ -358,18 +416,35 @@ class RewardGui:
         self.worker.start()
         self._update_buttons()
 
-    def _run_worker(self, args: argparse.Namespace, control: Control) -> None:
+    def _on_progress_event(self, name: str, payload: dict) -> None:
+        if name == "reward_collected" and "app" in payload and "count" in payload:
+            try:
+                self.events.put(("progress", (str(payload["app"]), int(payload["count"]))))
+            except (TypeError, ValueError):
+                pass
+
+    def _run_worker(self, args: RunOptions | argparse.Namespace, control: Control) -> None:
         code: object = None
         try:
-            code = cmd_run(args, control=control, on_started=lambda path, device: self.events.put(
-                ("started", (path, getattr(device, "serial", ""), getattr(device, "model", "")))
-            ))
+            kwargs: dict[str, object] = {
+                "control": control,
+                "on_started": lambda path, device: self.events.put(
+                    ("started", (path, getattr(device, "serial", ""), getattr(device, "model", "")))
+                ),
+            }
+            try:
+                if "on_progress" in inspect.signature(cmd_run).parameters:
+                    kwargs["on_progress"] = self._on_progress_event
+            except (TypeError, ValueError):
+                pass
+            code = cmd_run(args, **kwargs)
         except RunStopped:
             code = 130
         except Exception as exc:  # noqa: BLE001 - show any failure in the window
             print(f"[錯誤] {exc}", flush=True)
             code = f"錯誤：{exc}"
         finally:
+            control.close()
             self.events.put(("done", code))
 
     def pause(self) -> None:
@@ -397,9 +472,9 @@ class RewardGui:
             self._append_log(f"[錯誤] 無法開啟資料夾：{exc}\n")
 
     def run_doctor(self) -> None:
-        if self.running:
+        if self.running or self.doctor_running:
             return
-        self.doctor_btn.config(state="disabled")
+        self._doctor_running = True
         args = argparse.Namespace(
             serial=self.selected_serial(),
             connection=self.connection_var.get(),
@@ -416,7 +491,9 @@ class RewardGui:
                 self.events.put(("doctor_done", None))
 
         self._append_log("\n===== 檢查環境 =====\n")
-        threading.Thread(target=work, daemon=True).start()
+        self.doctor_worker = threading.Thread(target=work, daemon=True)
+        self.doctor_worker.start()
+        self._update_buttons()
 
     def refresh_device(self) -> None:
         current = self.selected_serial()
@@ -473,9 +550,17 @@ class RewardGui:
                 break
             if kind == "log":
                 chunks.append(str(payload))
-                for match in REWARD_RE.finditer(str(payload)):
-                    self.app_rewards[match.group(1)] = int(match.group(2))
-                    self.rewards = sum(self.app_rewards.values())
+                if not self._structured_progress:
+                    for match in REWARD_RE.finditer(str(payload)):
+                        self.app_rewards[match.group(1)] = int(match.group(2))
+                        self.rewards = sum(self.app_rewards.values())
+            elif kind == "progress":
+                app_key, count = payload  # type: ignore[misc]
+                if not self._structured_progress:
+                    self._structured_progress = True
+                    self.app_rewards = {}
+                self.app_rewards[str(app_key)] = int(count)
+                self.rewards = sum(self.app_rewards.values())
             elif kind == "started":
                 path, serial, model = payload  # type: ignore[misc]
                 self.run_dir = Path(path)
@@ -492,7 +577,7 @@ class RewardGui:
             elif kind == "device":
                 self.device_var.set(str(payload))
             elif kind == "doctor_done":
-                self.doctor_btn.config(state="normal")
+                self._doctor_running = False
             elif kind == "done":
                 self._finish(payload)
         if chunks:
@@ -576,15 +661,16 @@ class RewardGui:
 
     def _update_buttons(self) -> None:
         running = self.running
+        busy = running or self.doctor_running
         paused = bool(self.control and self.control.paused)
         stopping = bool(self.control and self.control.stopped)
-        self.start_btn.config(state="disabled" if running else "normal")
+        self.start_btn.config(state="disabled" if busy else "normal")
         self.pause_btn.config(state="normal" if running and not paused and not stopping else "disabled")
         self.resume_btn.config(state="normal" if running and paused else "disabled")
         self.stop_btn.config(state="normal" if running and not stopping else "disabled")
-        self.doctor_btn.config(state="disabled" if running else self.doctor_btn.cget("state"))
-        self.refresh_btn.config(state="disabled" if running else "normal")
-        self.device_combo.config(state="disabled" if (running or not self._device_map) else "readonly")
+        self.doctor_btn.config(state="disabled" if busy else "normal")
+        self.refresh_btn.config(state="disabled" if busy else "normal")
+        self.device_combo.config(state="disabled" if (busy or not self._device_map) else "readonly")
 
 
 def _enable_dpi_awareness() -> None:

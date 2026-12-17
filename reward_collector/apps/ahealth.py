@@ -84,7 +84,12 @@ class AHealthApp(BaseApp):
     page_markers = ("付款記錄", "瀏覽遊戲", "玩遊戲賺取點數")
     # Top-right points pill ("P 80,983" / "85 , 306") confirms 獲得更多積分 ad
     # rewards when the received sheet does not appear (phone 12-07).
-    balance_pattern = re.compile(r"(?:^|\bP\s*)(\d{1,3}(?:,\d{3})+|\d{2,7})\b", re.IGNORECASE)
+    # Reject lines containing ":" / "：" so clock strings like "14:35" never match;
+    # BaseApp._balance also skips the status bar (y1 < height * 0.035).
+    balance_pattern = re.compile(
+        r"^(?!.*[:：])(?:\s*|.*?\bP\s*)(\d{1,3}(?:,\d{3})+|\d{2,7})(?![\d,])\b",
+        re.IGNORECASE,
+    )
     balance_top_ratio = 0.16
     balance_left_ratio = 0.55
     ad_min_watch = 5.0

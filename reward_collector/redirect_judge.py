@@ -1,4 +1,4 @@
-﻿"""Judge whether a foreground app is an ad redirect or the user's app.
+"""Judge whether a foreground app is an ad redirect or the user's app.
 
 Ported from the phone guard's RedirectJudge (user 2026-11-13: "other APPs must
 not be misjudged as redirects"):
@@ -15,26 +15,13 @@ guard's home screen after the ad closed.
 """
 from __future__ import annotations
 
+from .redirect import STORE_OR_BROWSER, is_system_overlay
+
 OWN_ACTION_WINDOW = 8.0  # seconds
 AD_REDIRECT_GRACE = 10.0  # after the ad frame, apps switched in this time are redirects
 OWN_HOME_GRACE = 5.0  # home within this time after the guard pressed HOME is not the user leaving
 GUARD_PACKAGE = "com.rewardadguard.app"
 SHADE_PACKAGE = "com.android.systemui"
-STORE_OR_BROWSER = {
-    "com.android.vending",
-    "com.xiaomi.market",
-    "com.xiaomi.mipicks",
-    "com.android.chrome",
-    "com.chrome.beta",
-    "com.mi.globalbrowser",
-    "com.android.browser",
-    "org.mozilla.firefox",
-    "com.microsoft.emmx",
-    "com.opera.browser",
-    "com.sec.android.app.sbrowser",
-    "com.brave.browser",
-    "com.duckduckgo.mobile.android",
-}
 
 
 def is_ad_redirect(foreground: str | None, since_own_action: float, user_touched: bool = False) -> bool:
@@ -70,7 +57,7 @@ def is_users_app(
     Checks in order, first match wins.
     """
     value = (package or "").strip()
-    if not value or value == target or value == SHADE_PACKAGE:
+    if not value or value == target or value == SHADE_PACKAGE or is_system_overlay(value):
         return False
     if user_touched:
         return True

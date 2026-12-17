@@ -63,6 +63,7 @@ class CashzineApp(BaseApp):
         self._mini_missed_logged = False
         self._fresh_restarts = 0
         self._result: CollectResult | None = None
+        self._reward_limit: int | None = None
         self._entered: set[str] = set()  # long steps that reached reader / player
         self._recheck_cap: float | None = None  # look-back time cap for reading / shorts
         self._ad_saw_sdk = False
@@ -73,35 +74,39 @@ class CashzineApp(BaseApp):
     def _collect_tabs(self, result: CollectResult, dry_run: bool, max_rewards: int | None) -> None:
         self._result = result
         limit = self.max_rewards if max_rewards is None else max_rewards
-        if not self.launch():
-            result.errors.append("app did not reach the foreground")
-            return
-        result.launched = True
-        self.ensure_ready()
-        self.dismiss_popups()
-        if dry_run:
-            snapshot = self.capture("cz_dry_run")
-            where = (
-                "offer" if rules.on_offer_page(snapshot)
-                else "invite" if rules.on_invite_page(snapshot)
-                else "home" if rules.has_bottom_bar(snapshot)
-                else "other"
-            )
-            self.logger.console(f"[{self.name}] [DRY-RUN] 目前畫面：{where}")
-            self.logger.event("cz_dry_run", app=self.key, page=where)
-            return
-        self._entered.clear()
-        for name in rules.STEPS:
-            self.control.checkpoint()
-            if self.ad_trapped:
-                break
-            if limit and result.rewards >= limit:
-                self.logger.event("cz_limit", app=self.key, rewards=result.rewards)
-                break
-            self.logger.event("cz_step", app=self.key, step=name, rewards=result.rewards)
-            self._run_step(name, name, result)
-            self._cz_home(f"cz_after_{name}")
-        self._recheck(result, limit)
+        self._reward_limit = limit
+        try:
+            if not self.launch():
+                result.errors.append("app did not reach the foreground")
+                return
+            result.launched = True
+            self.ensure_ready()
+            self.dismiss_popups()
+            if dry_run:
+                snapshot = self.capture("cz_dry_run")
+                where = (
+                    "offer" if rules.on_offer_page(snapshot)
+                    else "invite" if rules.on_invite_page(snapshot)
+                    else "home" if rules.has_bottom_bar(snapshot)
+                    else "other"
+                )
+                self.logger.console(f"[{self.name}] [DRY-RUN] 目前畫面：{where}")
+                self.logger.event("cz_dry_run", app=self.key, page=where)
+                return
+            self._entered.clear()
+            for name in rules.STEPS:
+                self.control.checkpoint()
+                if self.ad_trapped:
+                    break
+                if limit and result.rewards >= limit:
+                    self.logger.event("cz_limit", app=self.key, rewards=result.rewards)
+                    break
+                self.logger.event("cz_step", app=self.key, step=name, rewards=result.rewards)
+                self._run_step(name, name, result)
+                self._cz_home(f"cz_after_{name}")
+            self._recheck(result, limit)
+        finally:
+            self._reward_limit = None
 
     def _run_step(self, name: str, label: str, result: CollectResult) -> None:
         step = getattr(self, "_step_watch60" if name == "watch60_again" else f"_step_{name}")
@@ -254,9 +259,14 @@ class CashzineApp(BaseApp):
         return None
 
     def _limit_reached(self) -> bool:
-        target = getattr(self, "_reward_target", None)
         result = self._result
-        return bool(target and result is not None and result.rewards >= target)
+        if result is None:
+            return False
+        target = getattr(self, "_reward_target", None)
+        if target and result.rewards >= target:
+            return True
+        limit = getattr(self, "_reward_limit", None)
+        return bool(limit and result.rewards >= limit)
 
     def _step_lucky(self) -> None:
         hour = self._current_hour()
@@ -369,9 +379,16 @@ class CashzineApp(BaseApp):
     def _read_bgr(self, image):
         try:
             import cv2
+            import numpy as np
         except ImportError:
             return None
-        return cv2.imread(str(image))
+        try:
+            raw = np.fromfile(str(image), dtype=np.uint8)
+            if raw.size == 0:
+                return None
+            return cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        except (OSError, ValueError):
+            return None
 
     def _step_coins(self) -> None:
         if not self._cz_home("cz_coins"):
@@ -430,6 +447,7 @@ class CashzineApp(BaseApp):
     NODE_SAVE_EVERY = 20
 
     def _cz_read_nodes(self, label: str):
+        self.control.checkpoint()
         try:
             xml = self.adb.ui_dump_xml()
         except AdbError as exc:
@@ -535,6 +553,7 @@ class CashzineApp(BaseApp):
         swipes = node_fails = lost = reopens = 0
         up = True
         while True:
+            self.control.checkpoint()
             paused_now = self.control.paused_seconds
             if paused_now > paused_mark:
                 last_progress += paused_now - paused_mark
@@ -581,6 +600,7 @@ class CashzineApp(BaseApp):
                     t0 = time.monotonic()
                     self.handle_ad(assume_ad=True)
                     ad_seconds += time.monotonic() - t0
+                    lost = 0
                 elif reopens < self.READING_REOPENS:
                     reopens += 1
                     if self._cz_enter_reader(f"cz_read_reopen{reopens}") is not None:
@@ -588,6 +608,7 @@ class CashzineApp(BaseApp):
                 if lost >= 3:
                     break
                 continue
+            lost = 0
             coins = rules.reader_coins(screen)
             plus = rules.reader_plus(screen)
             if (coins is not None and coins != last_coins) or plus is not None:
@@ -739,6 +760,7 @@ class CashzineApp(BaseApp):
         paused_total = 0.0
         videos = panel_opens = lost = 0
         while True:
+            self.control.checkpoint()
             paused_now = self.control.paused_seconds
             if paused_now > paused_mark:
                 paused_total += paused_now - paused_mark
@@ -830,8 +852,10 @@ class CashzineApp(BaseApp):
                     button=button.text if button else None, row=card["row"],
                 )
                 if card["saved"] <= 0:
+                    seen.add(kind)
                     continue
                 if button is None:
+                    seen.add(kind)
                     self.logger.event("cz_extra_no_button", app=self.key, kind=kind)
                     continue
                 seen.add(kind)

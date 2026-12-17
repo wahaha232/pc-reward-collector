@@ -721,7 +721,12 @@ def reader_coins(snapshot) -> int | None:
     values = [
         int(line.text.strip().replace(",", ""))
         for line in _lines(snapshot)
-        if line.bounds.y2 <= h * 0.12 and line.center[0] >= w * 0.55 and re.fullmatch(r"[0-9][0-9,]{0,6}", line.text.strip())
+        if line.bounds.y1 >= h * 0.035
+        and line.bounds.y2 <= h * 0.12
+        and line.center[0] >= w * 0.55
+        and ":" not in line.text
+        and "：" not in line.text
+        and re.fullmatch(r"[0-9][0-9,]{0,6}", line.text.strip())
     ]
     return max(values) if values else None
 
@@ -822,13 +827,14 @@ def panel_all_claimed(snapshot) -> bool:
 
 COIN_MIN = 88
 COIN_MAX = 204
+COIN_BASE_WIDTH = 1220
 
 
 def find_coins(image_bgr) -> list[Bounds]:
     """Floating gold coins on the home page (phone rule, 2026-11-18: 8 coins, 0 false hits).
 
     Full-resolution image with a 9x9 closing (the phone samples every 4 px and
-    uses 3x3, about the same 9 px).
+    uses 3x3, about the same 9 px). Scaled relative to 1220px width.
     """
     try:
         import cv2
@@ -838,16 +844,20 @@ def find_coins(image_bgr) -> list[Bounds]:
     if image_bgr is None or getattr(image_bgr, "ndim", 0) != 3:
         return []
     h, w = image_bgr.shape[:2]
-    if h < COIN_MIN or w < COIN_MIN:
+    scale = min(w, h) / COIN_BASE_WIDTH
+    coin_min = max(16, round(COIN_MIN * scale))
+    coin_max = max(coin_min + 1, round(COIN_MAX * scale))
+    if h < coin_min or w < coin_min:
         return []
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, (18, 120, 200), (35, 255, 255))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    kernel_size = max(3, round(9 * scale)) | 1
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((kernel_size, kernel_size), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
     coins: list[Bounds] = []
     for index in range(1, count):
         x, y, bw, bh, area = (int(v) for v in stats[index])
-        if not (COIN_MIN <= bw <= COIN_MAX and COIN_MIN <= bh <= COIN_MAX):
+        if not (coin_min <= bw <= coin_max and coin_min <= bh <= coin_max):
             continue
         if not 0.8 <= bw / bh <= 1.25:
             continue

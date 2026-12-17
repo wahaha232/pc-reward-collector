@@ -19,6 +19,12 @@ function Write-JsonError([string]$Message) {
     [Console]::Out.Flush()
 }
 
+function Write-JsonFatal([string]$Message) {
+    $payload = @{ fatal = $Message } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($payload)
+    [Console]::Out.Flush()
+}
+
 try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
     $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
@@ -165,6 +171,6 @@ try {
     }
 }
 catch {
-    Write-JsonError $_.Exception.Message
+    Write-JsonFatal $_.Exception.Message
     exit 1
 }
