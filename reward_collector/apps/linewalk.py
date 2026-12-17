@@ -4,6 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from ..ad_rules import REMOTE_AD_HOSTS
 from ..adb import AdbError
 from ..ocr import OcrLine
 from ..screen import Snapshot, Target
@@ -320,15 +321,45 @@ class LineWalkApp(BaseApp):
     lottery_result_timeout = 240.0
     lottery_failures_allowed = 2
 
+    # LINE 散步趣 1.21.0 (phone 1.2.85-1.2.88): the sheet opens slowly, often
+    # behind 「載入中…」 and an entry interstitial; the title may be misread.
+    lottery_open_wait = 60.0
+    max_lottery_entry_ads = 2
+    lottery_retap_after = 15.0
+    max_lottery_retaps = 2
+    LOTTERY_TITLE_MAX_LEN = 6
+
+    @staticmethod
+    def _lottery_marker_kinds(snapshot: Snapshot) -> int:
+        """How many different kinds of the open sheet's own labels are on screen
+        (the home page has none)."""
+        kinds: set[str] = set()
+        for line in snapshot.ocr.lines:
+            value = normalize_loose(line.text)
+            if "免費抽" in value:
+                kinds.add("free")
+            elif value.endswith("抽1次"):
+                kinds.add("draw")
+            elif value.startswith("回復還需"):
+                kinds.add("cooldown")
+            elif "查看獎項" in value or "獎項一覽" in value:
+                kinds.add("prizes")
+        return len(kinds)
+
     def _lottery_buttons(self, snapshot: Snapshot) -> dict[str, Target] | None:
         """Draw buttons on the open 抽抽樂 sheet, or None if it is not open."""
         width, height = self._dims(snapshot)
         lines = snapshot.ocr.lines
         values = [(line, normalize_loose(line.text)) for line in lines]
-        title = any(v == "抽抽樂" and line.center[1] < height * 0.2 for line, v in values)
-        # Do not require "查看獎項一覽": it scrolls away when the sheet is scrolled.
-        controls = any(v.endswith("抽1次") or v.startswith("回復還需") for _, v in values)
-        if not (title and controls):
+        # 1.21.0: the title may carry extra glyphs, anywhere in the top quarter.
+        title = any(
+            "抽抽樂" in v and len(v) <= self.LOTTERY_TITLE_MAX_LEN and line.center[1] < height * 0.25
+            for line, v in values
+        )
+        # The title may also be misread or missing: two different kinds of the
+        # sheet's own labels are proof enough (phone 1.2.88).
+        markers = self._lottery_marker_kinds(snapshot)
+        if markers == 0 or (not title and markers < 2):
             return None
         buttons: dict[str, Target] = {}
         draws = [line for line, v in values if v.endswith("抽1次") and "免費" not in v]
@@ -389,30 +420,82 @@ class LineWalkApp(BaseApp):
                 return Target(line.text, line.bounds, 100, "lottery_close")
         return None
 
-    def _open_lottery(self) -> Snapshot | None:
-        snapshot = self.capture("lottery_open_before")
-        if self._lottery_buttons(snapshot) is not None:
-            return snapshot
+    def _lottery_entry(self, snapshot: Snapshot):
+        """The home page's 抽抽樂 label; the open sheet prints 抽抽樂 on its prize
+        boxes, which is not the entry (phone 1.2.87 re-tapped the BIG box)."""
+        if self._lottery_marker_kinds(snapshot) > 0:
+            return None
         entry = None
         for line in snapshot.ocr.lines:
             if normalize_loose(line.text) == "抽抽樂" and line.center[1] < self._dims(snapshot)[1] * 0.8:
                 entry = line
+        return entry
+
+    def _screen_texts(self, event: str, snapshot: Snapshot) -> None:
+        """OCR text with positions, to fix a rule that missed this screen."""
+        texts = " | ".join(f"{line.text}@{line.center[0]},{line.center[1]}" for line in snapshot.ocr.lines[:60])
+        self.logger.event(event, app=self.key, texts=texts)
+
+    def _open_lottery(self) -> Snapshot | None:
+        snapshot = self.capture("lottery_open_before")
+        if self._lottery_buttons(snapshot) is not None:
+            return snapshot
+        entry = self._lottery_entry(snapshot)
         if entry is None:
             self.logger.event("lottery_entry_not_found", app=self.key)
             return None
         # The label sits under the icon; tap the icon.
         x, y = entry.center
         self.adb.tap(x, max(0, y - 70))
-        time.sleep(2.0)
-        snapshot = self.capture("lottery_open")
-        for retry in range(2):
+        # 1.21.0 (phone 1.2.85-1.2.87): wait up to 60 s for the sheet, never
+        # cancel 「載入中…」, sit out up to two entry ads, tap again when the home
+        # page is still there 15 s after a tap; the home page is never an ad.
+        started = last_tap = time.monotonic()
+        entry_ads = retaps = index = 0
+        texts_logged = False
+        while time.monotonic() - started < self.lottery_open_wait:
+            time.sleep(2.0)
+            snapshot = self.capture("lottery_open" if index == 0 else f"lottery_open_retry{index}")
+            index += 1
             if self._lottery_buttons(snapshot) is not None:
+                if index > 1 or entry_ads:
+                    self.logger.event(
+                        "lottery_open_late", app=self.key, waited=round(time.monotonic() - started, 1),
+                        entry_ads=entry_ads, retaps=retaps,
+                    )
                 return snapshot
-            # A message notification at the top can hide the "抽抽樂" title
-            # (run_20261111_130140); it goes away by itself after a few seconds.
-            time.sleep(3.0)
-            snapshot = self.capture(f"lottery_open_retry{retry + 1}")
-        return snapshot if self._lottery_buttons(snapshot) is not None else None
+            if "載入中" in normalize_loose(snapshot.ocr.text):
+                last_tap = time.monotonic()
+                continue
+            foreign = bool(snapshot.foreground.package) and snapshot.foreground.package != self.package
+            home_entry = None if foreign else self._lottery_entry(snapshot)
+            if home_entry is not None:
+                if time.monotonic() - last_tap >= self.lottery_retap_after and retaps < self.max_lottery_retaps:
+                    retaps += 1
+                    hx, hy = home_entry.center
+                    self.logger.event("lottery_open_retap", app=self.key, count=retaps, x=hx, y=max(0, hy - 70))
+                    self.adb.tap(hx, max(0, hy - 70))
+                    last_tap = time.monotonic()
+                continue
+            if not foreign and self._lottery_marker_kinds(snapshot) > 0:
+                # The sheet's labels without the sheet being recognised: never an
+                # entry ad; keep its text so the rule can be fixed from the log.
+                if not texts_logged:
+                    texts_logged = True
+                    self._screen_texts("lottery_sheet_unrecognised", snapshot)
+                continue
+            ad_on_screen = self._looks_like_ad(snapshot) or (
+                foreign and snapshot.foreground.package in REMOTE_AD_HOSTS
+            )
+            if ad_on_screen and entry_ads < self.max_lottery_entry_ads:
+                entry_ads += 1
+                self.logger.console(f"[{self.name}] 抽抽樂：先看完入口廣告")
+                self.logger.event("lottery_entry_ad", app=self.key, count=entry_ads)
+                self.handle_ad(assume_ad=True)
+        if self._lottery_buttons(snapshot) is None:
+            self._screen_texts("lottery_open_failed_screen", snapshot)
+            return None
+        return snapshot
 
     def _wait_lottery_result(self, label: str) -> Snapshot | None:
         """After tapping a draw button: get through ads / animation to the result."""
@@ -729,6 +812,7 @@ class LineLotteryApp(LineWalkApp):
     count_direct_claims = False
     name = "LINE 散步趣［抽抽樂］"
     include_in_all = False
+    info_dialog_terms = ()  # like the phone's LINE_LOTTERY profile
 
     def _collect_tabs(self, result, dry_run: bool, max_rewards: int | None) -> None:
         self._result = result

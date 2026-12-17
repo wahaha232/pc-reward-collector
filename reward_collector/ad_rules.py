@@ -190,6 +190,7 @@ def image_moved(previous: tuple[int, ...] | None, current: tuple[int, ...] | Non
 # run's ad, not a redirect (phone RemoteAdHost, BITWALK 2026-11-25). Only the
 # ad activity counts; Facebook's own screens stay the user's app.
 _REMOTE_AD_HOSTS = frozenset({"com.facebook.katana", "com.facebook.lite", "com.facebook.orca"})
+REMOTE_AD_HOSTS = _REMOTE_AD_HOSTS
 _REMOTE_AD_ACTIVITY_PREFIX = "com.facebook.ads."
 
 
