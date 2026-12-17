@@ -1,0 +1,3 @@
+# 誤報：reward_collector/apps/cashzine.py:153 是 logger.event("cz_recheck_end", app=self.key, gained=result.rewards - before, ...)
+# 一行一般程式碼（self.key 是 App 代號 "cashzine"），不是金鑰。2026-12-17 phone-sync 0.4.0。
+52e83982daae7a00d37c8efe74c87ae83f95a54c:reward_collector/apps/cashzine.py:generic-api-key:153
