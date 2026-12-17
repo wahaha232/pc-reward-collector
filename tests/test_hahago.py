@@ -26,7 +26,7 @@ def make_app():
 
 class SettingsTest(unittest.TestCase):
     def test_settings(self):
-        self.assertEqual(HahagoApp.collection_tabs, ("首頁", "365", "任務"))
+        self.assertEqual(HahagoApp.collection_tabs, ("首頁", "365", "任務", "補領"))
         self.assertEqual(HahagoApp.tab_paths["任務"], ("個人", "任務"))
         self.assertIs(HahagoApp.tab_scrolls["任務"].horizontal, False)
         self.assertTrue(HahagoApp.skip_no_reward_repeat)

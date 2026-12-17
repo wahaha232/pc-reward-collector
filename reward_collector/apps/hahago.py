@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from .base import BaseApp, TabScroll
 
 
@@ -9,15 +11,28 @@ class HahagoApp(BaseApp):
     package = "com.gimmatek.hahago.aha"
     use_nodes = False
     # Home + 365 + 個人→任務 like the phone guard 1.2.64 (user 2026-11-14 / 11-24).
-    collection_tabs = ("首頁", "365", "任務")
+    # 補領 (phone 1.2.72, user 12-09): 首頁's top-right 補領 opens 點數紀錄, one
+    # row per missed milestone of earlier days with a green 領取 each (20 coins,
+    # 恭喜獲得哈幣 / 確認, no ad). 一鍵領取 needs Premium.
+    collection_tabs = ("首頁", "365", "任務", "補領")
     tab_points = {
         "365": (328, 2480),
         "首頁": (140, 2480),
         "個人": (1078, 2480),
+        "補領": (1072, 270),
     }
-    tab_paths = {"任務": ("個人", "任務")}
-    tab_scrolls = {"任務": TabScroll(pages=3)}
-    alt_chrome_terms = ("每月任務", "任務說明")
+    tab_paths = {"任務": ("個人", "任務"), "補領": ("首頁", "補領")}
+    tab_scrolls = {"任務": TabScroll(pages=3), "補領": TabScroll(pages=4)}
+    alt_chrome_terms = ("每月任務", "任務說明", "點數紀錄")
+    # The 2K / 4K icons beside each 點數紀錄 row are not buttons.
+    unavailable_pairs = tuple((term, "點數紀錄") for term in ("2k", "4k", "6k", "8k", "10k", "20"))
+    # 4k..10k joined by the bar read as one line "4k 6k 8k 10k" and the "20 H"
+    # bubble missed the exact terms (phone 12-09): cut such lines per milestone.
+    # "2K步數任務" (a 點數紀錄 row title) is not split.
+    split_pattern = re.compile(r"(?<![\d.,])(\d{1,2}\s*[kK])(?=\s|\d|$)|^\s*(20)\s*[HhⒽ]?\s*$")
+    # 365 > 全民365 (phone 1.2.68, user 12-07): until this week's activity is
+    # joined there is a green 「參加」, and 個人 > 任務 rewards cannot be claimed.
+    join_terms = {"365": ("參加", "立即參加")}
     reward_terms = (
         "上傳步數",
         "簽到",
@@ -44,6 +59,7 @@ class HahagoApp(BaseApp):
         "補領",
         "Premium",
         "一鍵領取",
+        "待領取",
         "當日哈幣",
         "HAHAGO Premium",
         "去除廣告",

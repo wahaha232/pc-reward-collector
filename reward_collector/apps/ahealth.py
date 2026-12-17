@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from .base import BaseApp, TabScroll
 
 
@@ -18,7 +20,9 @@ class AHealthApp(BaseApp):
     # Never scroll the home page down: "更多健康習慣" starts exercise tracking.
     tab_scrolls = {
         "首頁": TabScroll(pages=6, horizontal=True, at_y=0.75),
-        "步行": TabScroll(pages=6, horizontal=True, at_y=0.36),
+        # One coin per 500 steps, about 2 per screen: 20,000 steps are 40 coins.
+        # Scrolling stops early once a swipe changes nothing (phone 1.2.71).
+        "步行": TabScroll(pages=30, horizontal=True, at_y=0.36),
         "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
     }
     alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告")
@@ -78,6 +82,11 @@ class AHealthApp(BaseApp):
     )
     chrome_terms = ("首頁", "健康年齡", "福利", "禮物商店")
     page_markers = ("付款記錄", "瀏覽遊戲", "玩遊戲賺取點數")
+    # Top-right points pill ("P 80,983" / "85 , 306") confirms 獲得更多積分 ad
+    # rewards when the received sheet does not appear (phone 12-07).
+    balance_pattern = re.compile(r"(?:^|\bP\s*)(\d{1,3}(?:,\d{3})+|\d{2,7})\b", re.IGNORECASE)
+    balance_top_ratio = 0.16
+    balance_left_ratio = 0.55
     ad_min_watch = 5.0
     ad_timeout = 60.0
     max_rewards = 60

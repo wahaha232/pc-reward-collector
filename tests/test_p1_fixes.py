@@ -196,6 +196,7 @@ class Run131612Test(unittest.TestCase):
     def test_no_effect_button_is_tapped_once_then_next_one(self):
         snapshot = fixture_snapshot("app_bitwalk_get_stamp", BitWalkApp)
         app = make_app(BitWalkApp)
+        app.repeatable_rewards = False  # one pass; supply waits: test_phone_sync_settings
         app.collection_tabs = ("步行",)
         app.out_dir = Path("unused")
         app.adb = MagicMock()
@@ -219,6 +220,7 @@ class Run131612Test(unittest.TestCase):
             OcrResult(width=W, height=H, lines=[]),
         )
         app = make_app(BitWalkApp)
+        app.repeatable_rewards = False  # one pass; supply waits: test_phone_sync_settings
         app.collection_tabs = ("步行",)
         app.out_dir = Path("unused")
         app.adb = MagicMock()
@@ -301,6 +303,7 @@ class StopAfterTest(unittest.TestCase):
     def _app(self, outcomes):
         snapshot = fixture_snapshot("app_bitwalk_get_stamp", BitWalkApp)
         app = make_app(BitWalkApp)
+        app.repeatable_rewards = False  # one pass; supply waits: test_phone_sync_settings
         app.collection_tabs = ("步行",)
         app.out_dir = Path("unused")
         app.adb = MagicMock()

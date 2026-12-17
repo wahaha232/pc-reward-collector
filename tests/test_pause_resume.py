@@ -176,6 +176,7 @@ class HelpDialogTest(unittest.TestCase):
 
     def test_button_skipped_after_repeated_help_dialogs(self):
         app = make_bitwalk()
+        app.repeatable_rewards = False  # one pass; supply waits: test_phone_sync_settings
         app.collection_tabs = ("步行",)
         app.out_dir = Path("unused")
         app.adb = MagicMock()
@@ -206,6 +207,7 @@ class NoAutoStopTest(unittest.TestCase):
             parse_ocr_json((FIXTURES / "app_bitwalk_get_stamp.ocr.json").read_text(encoding="utf-8")),
         )
         app = make_bitwalk()
+        app.repeatable_rewards = False  # one pass; supply waits: test_phone_sync_settings
         app.collection_tabs = ("步行",)
         app.out_dir = Path("unused")
         app.adb = MagicMock()

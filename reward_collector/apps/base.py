@@ -46,6 +46,7 @@ from ..ad_rules import (
 from ..redirect import KNOWN_LAUNCHERS, classify_destination, is_unsafe_reward_text, should_block_redirect
 from ..redirect_judge import is_users_app
 from ..runlog import RunLog
+from ..ocr import OcrLine, OcrResult
 from ..screen import Snapshot, Target, capture
 from ..ui import Bounds, normalize_loose
 from ..vision import find_corner_buttons, find_next_arrows, find_template, find_x_close
@@ -101,6 +102,31 @@ class CollectResult:
             "unconfirmed": self.unconfirmed,
             "stop_all": self.stop_all,
         }
+
+
+def split_line(line: OcrLine, pattern: re.Pattern[str]) -> list[OcrLine]:
+    """Cut one OCR line into one box per pattern match (phone CollectorRules.splitBox)."""
+    text = line.text
+    if not text:
+        return [line]
+    found = list(pattern.finditer(text))
+    if not found:
+        return [line]
+
+    def label(match: re.Match[str]) -> str:
+        value = next((g for g in match.groups() if g is not None), match.group(0))
+        return re.sub(r"\s+", "", value).lower()
+
+    if len(found) == 1 and label(found[0]) == text.strip().lower():
+        return [line]
+    box = line.bounds
+    width = box.x2 - box.x1
+    pieces = []
+    for match in found:
+        left = box.x1 + width * match.start() // len(text)
+        right = box.x1 + width * match.end() // len(text)
+        pieces.append(OcrLine(text=label(match), bounds=Bounds(left, box.y1, max(right, left + 1), box.y2)))
+    return pieces
 
 
 class BaseApp:
@@ -755,6 +781,7 @@ class BaseApp:
                 self.logger.event("ad_started_late", app=self.key, waited=round(waited, 1))
                 return recheck, self._looks_like_ad(recheck)
         self.logger.event("ad_not_loaded", app=self.key, waited=round(waited, 1))
+        self._ad_supply_gaps = getattr(self, "_ad_supply_gaps", 0) + 1
         return recheck, False
 
     def _term_priority(self, candidate: Target) -> int:
@@ -772,6 +799,7 @@ class BaseApp:
     def _still_offered(self, candidate: Target, after: Snapshot) -> bool:
         """The same button is still on screen after tapping it."""
         key = self._attempt_key(candidate)
+        after = self._split_snapshot(after)
         return any(
             self._attempt_key(other) == key
             for other in after.candidates(
@@ -810,8 +838,29 @@ class BaseApp:
         )
         return True
 
+    # Buttons OCR reads as one line ("4k 6k 8k 10k" on HAHAGO's step bar): a line
+    # with two or more matches is cut into one box per match so exact terms can
+    # match each (phone splitPattern, 12-09). Group 1/2 is the label.
+    split_pattern: re.Pattern[str] | None = None
+
+    def _split_snapshot(self, snapshot: Snapshot) -> Snapshot:
+        pattern = getattr(self, "split_pattern", None)
+        if pattern is None:
+            return snapshot
+        lines: list[OcrLine] = []
+        changed = False
+        for line in snapshot.ocr.lines:
+            pieces = split_line(line, pattern)
+            changed = changed or pieces != [line]
+            lines.extend(pieces)
+        if not changed:
+            return snapshot
+        ocr = OcrResult(width=snapshot.ocr.width, height=snapshot.ocr.height, lines=lines, engine=snapshot.ocr.engine)
+        return Snapshot(snapshot.image, snapshot.foreground, ocr, snapshot.tree)
+
     def _pick_reward(self, snapshot: Snapshot, attempts: dict[str, int], tab: str = "") -> Target | None:
         tab = tab or getattr(self, "_collect_tab", "")
+        snapshot = BaseApp._split_snapshot(self, snapshot)  # tests pass bare namespaces
         dead = getattr(self, "_dead_targets", None)
         candidates = snapshot.candidates(
             self.reward_terms,
@@ -900,15 +949,28 @@ class BaseApp:
     # When it can be read before and after an ad, the reward counts only if it
     # rose (phone RewardConfirmation: an ad ending is not a payment).
     balance_pattern: re.Pattern[str] | None = None
+    # Only read the balance in the top / right part when bare numbers appear
+    # elsewhere (AHEALTH's top-right points pill, phone 12-07: 0.16 / 0.55).
+    balance_top_ratio = 1.0
+    balance_left_ratio = 0.0
 
     def _balance(self, snapshot: Snapshot) -> float | None:
         if self.balance_pattern is None:
             return None
+        width, height = self._dims(snapshot)
         for line in snapshot.ocr.lines:
-            match = self.balance_pattern.search(line.text)
+            if self.balance_top_ratio < 1.0 and line.bounds.y2 > height * self.balance_top_ratio:
+                continue
+            if self.balance_left_ratio > 0.0 and line.bounds.x1 < width * self.balance_left_ratio:
+                continue
+            if self.balance_top_ratio < 1.0 and line.bounds.y1 < height * 0.035:
+                continue  # status bar: the battery "98" is not the balance
+            # Windows OCR spaces out separators ("85 , 306", "0 · 000269").
+            text = re.sub(r"\s*([,.·．])\s*", r"\1", line.text)
+            match = self.balance_pattern.search(text)
             if not match:
                 continue
-            raw = re.sub(r"\s+", "", match.group(1)).replace("·", ".").replace("．", ".")
+            raw = re.sub(r"\s+", "", match.group(1)).replace(",", "").replace("·", ".").replace("．", ".")
             try:
                 return float(raw)
             except ValueError:
@@ -1031,7 +1093,8 @@ class BaseApp:
         self.ad_trapped = False
         self._fallback_disabled = set()
         self._dead_targets = NoRewardTracker()
-        for tab in self.collection_tabs or ("",):
+        self._ad_supply_gaps = 0
+        for tab in self._sweep_tab_order(result, attempts, info_hits):
             self._collect_tab = tab
             scroll = self.tab_scrolls.get(tab) if tab else None
             if tab:
@@ -1039,9 +1102,12 @@ class BaseApp:
                 if self.blocker_screens and self._stop_on_blocker(result, self.capture(f"blocker_{tab}")):
                     return
                 self.dismiss_popups()
+                if not dry_run:
+                    self._join_tab_activity(tab)
                 if scroll is not None and not scroll.horizontal:
                     self._scroll_to_top()
             scrolled = 0
+            last_scroll_text: str | None = None
             sub_reopens = 0
             extra = 0  # scroll passes do not use up a collection attempt
             index = -1
@@ -1080,7 +1146,16 @@ class BaseApp:
                 if self.ad_trapped:
                     result.skipped_reason = "ad could not be closed (left to the user)"
                     return
-                if candidate is None and scroll is not None and scrolled < scroll.pages:
+                if (
+                    candidate is None
+                    and scroll is not None
+                    and scrolled < scroll.pages
+                    and not (scrolled > 0 and normalize_loose(snapshot.ocr.text) == last_scroll_text)
+                ):
+                    # A swipe that changed nothing is the end of the page, so a
+                    # long strip can have a high page cap (phone 1.2.71: AHEALTH
+                    # 步行 coins, pages=30).
+                    last_scroll_text = normalize_loose(snapshot.ocr.text)
                     scrolled += 1
                     self.logger.event("scroll_more", app=self.key, tab=tab, page=scrolled)
                     self._scroll_page(scroll, snapshot)
@@ -1128,6 +1203,7 @@ class BaseApp:
                 expect_ad = any(normalize_loose(word) in label for word in self.ad_button_words if word)
                 outcome = self.after_reward(snapshot, f"after_{tab or 'home'}_{index}", expect_ad=expect_ad)
                 if outcome == "ad_no_fill":
+                    self._ad_supply_gaps += 1
                     consecutive_no_fill += 1
                     self._after_ad_cleanup()
                     if consecutive_no_fill >= MAX_CONSECUTIVE_NO_FILL:
@@ -1157,6 +1233,7 @@ class BaseApp:
                     attempts[key] = self.max_repeat_per_target
                     continue
                 elif outcome == "info_dialog":
+                    self._ad_supply_gaps += 1
                     info_hits[key] = info_hits.get(key, 0) + 1
                     if info_hits[key] > self.info_dialog_retries:
                         attempts[key] = self.max_repeat_per_target
@@ -1230,6 +1307,110 @@ class BaseApp:
                     self.logger.console(f"[{self.name}] 畫面沒有變化，停止此頁籤")
                     self.logger.event("no_change", app=self.key, tab=tab, text=candidate.text)
                     break
+
+    # ------------------------------------------ sweeps and join buttons (1.2.68 / 1.2.85)
+
+    # One button pays again and again (BITWALK's ad button). Its ad network
+    # sometimes has nothing for a few minutes and the button vanishes meanwhile
+    # (phone 2026-12-14 13:56): when ads failed to load this run, wait and look
+    # through the tabs again before calling the app finished.
+    repeatable_rewards = False
+    max_supply_waits = 3
+    supply_wait_seconds = 60.0
+
+    def _sweep_tab_order(self, result: CollectResult, attempts: dict, info_hits: dict):
+        supply_waits = 0
+        rewards_at_wait = -1
+        while True:
+            yield from self.collection_tabs or ("",)
+            if not self.repeatable_rewards or getattr(self, "_ad_supply_gaps", 0) <= 0:
+                return
+            if result.rewards > rewards_at_wait:
+                supply_waits = 0  # supply came back after the last wait
+            if supply_waits >= self.max_supply_waits:
+                return
+            supply_waits += 1
+            rewards_at_wait = result.rewards
+            self._ad_supply_gaps = 0
+            seconds = self.supply_wait_seconds
+            self.logger.console(
+                f"[{self.name}] 廣告暫時沒有，等 {seconds:g} 秒再找（第 {supply_waits}/{self.max_supply_waits} 次）"
+            )
+            self.logger.event("ad_supply_wait", app=self.key, round=supply_waits, seconds=seconds)
+            self._wait_active(seconds)
+            # Buttons parked as "no ad right now" may pay again.
+            attempts.clear()
+            info_hits.clear()
+
+    def _wait_active(self, seconds: float) -> None:
+        """Wait, still answering pause / stop and the run-time limit."""
+        end = time.monotonic() + seconds
+        while True:
+            self.control.checkpoint()
+            self._check_run_time()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(1.0, left))
+
+    # Per tab: a button that must be pressed before the tab's rewards can be
+    # collected and is never a reward itself (HAHAGO 365's weekly 「參加」,
+    # phone 1.2.68). Exact labels only.
+    join_terms: dict[str, tuple[str, ...]] = {}
+    JOIN_DONE_TERMS = ("已參加", "參加中", "已報名", "已加入")
+    JOIN_CONFIRM_TERMS = ("確定", "確認", "好", "好的", "OK", "我知道了")
+    MAX_JOIN_TAPS = 3
+
+    def _find_join_button(self, snapshot: Snapshot, tab: str) -> Target | None:
+        terms = self.join_terms.get(tab, ())
+        if not terms:
+            return None
+        width, height = self._dims(snapshot)
+        for target in snapshot.candidates(terms, avoid=self.JOIN_DONE_TERMS, prefer_nodes=self.use_nodes, exact_terms=terms):
+            cy = target.center[1]
+            if self._valid_tap_bounds(target.bounds, size=(width, height)) and height * 0.1 < cy < height * 0.88:
+                return target
+        return None
+
+    def _find_join_confirm(self, snapshot: Snapshot) -> Target | None:
+        width, height = self._dims(snapshot)
+        terms = self.JOIN_CONFIRM_TERMS
+        for target in snapshot.candidates(terms, avoid=(), prefer_nodes=self.use_nodes, exact_terms=terms):
+            cy = target.center[1]
+            if self._valid_tap_bounds(target.bounds, size=(width, height)) and height * 0.15 < cy < height * 0.88:
+                return target
+        return None
+
+    def _join_tab_activity(self, tab: str) -> None:
+        if not self.join_terms.get(tab):
+            return
+        taps = 0
+        while taps < self.MAX_JOIN_TAPS:
+            snapshot = self.capture(f"join_{tab}_{taps}")
+            if snapshot.foreground.package and snapshot.foreground.package != self.package:
+                return
+            confirm = self._find_join_confirm(snapshot) if taps > 0 else None
+            if confirm is not None:
+                self.logger.event("join_confirm", app=self.key, tab=tab, text=confirm.text)
+                self.adb.tap(*confirm.center)
+                time.sleep(1.5)
+                continue
+            join = self._find_join_button(snapshot, tab)
+            if join is None:
+                if taps > 0:
+                    self.logger.console(f"[{self.name}] 已參加活動")
+                    self.logger.event("joined", app=self.key, tab=tab)
+                return
+            taps += 1
+            self.logger.console(f"[{self.name}] 先按「{join.text}」參加活動（不算獎勵）")
+            self.logger.event("join_tap", app=self.key, tab=tab, text=join.text, center=join.center)
+            self.adb.tap(*join.center)
+            time.sleep(2.0)
+        if self._find_join_button(self.capture(f"join_{tab}_after"), tab) is not None:
+            self.logger.console(f"[{self.name}] 「參加」按了沒反應，請手動參加活動")
+            self.logger.event("join_failed", app=self.key, tab=tab)
+        else:
+            self.logger.event("joined", app=self.key, tab=tab)
 
     def after_reward(self, before: Snapshot, label: str, expect_ad: bool = False) -> str:
         time.sleep(self.settle_wait)

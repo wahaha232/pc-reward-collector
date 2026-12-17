@@ -95,3 +95,6 @@ class BitWalkApp(BaseApp):
     # Balance on the 步行 page; a rewarded ad must raise it (phone AppProfile).
     balance_pattern = re.compile(r"(\d+\s*[.·．]\s*\d+)\s*mBTC", re.IGNORECASE)
     max_repeat_per_target = 50
+    # The button vanishes while its ad network has nothing and comes back
+    # minutes later: wait 60 s (up to 3 times) before ending (phone 1.2.85).
+    repeatable_rewards = True

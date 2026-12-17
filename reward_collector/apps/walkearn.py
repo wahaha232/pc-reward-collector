@@ -50,6 +50,13 @@ class WalkEarnApp(BaseApp):
         "Your Goal",
         "withdrew",
         "mins ago",
+        # Descriptive lines that merely contain 領取 ("…即可領取點數") are not
+        # buttons; tapping them opened a sleep-record flow (phone 11-12).
+        "即可領取",
+        "睡眠",
+        "昨晚",
+        "錄咋晚",
+        "點數",
     )
     exact_terms = ("GO", "GET")
     chrome_terms = ("Home", "Report", "Cash out", "Mine")

@@ -65,6 +65,9 @@ class LineWalkApp(BaseApp):
         "如何",
     )
     chrome_terms = ("集點", "好友", "使用", "精選")  # bottom navigation bar
+    # "無法載入廣告 / 請稍後再試 / 關閉": LINE has no ad right now. Not recognised,
+    # the button behind it was tapped 20+ times (phone 2026-11-13 14:33).
+    info_dialog_terms = ("無法載入廣告", "請稍後再試")
     # "載入中…" is the ad loading overlay; the bottom bar stays visible behind it,
     # which made a loading ad look finished (run_20261110_140123).
     ad_hard_markers = BaseApp.ad_hard_markers + ("載入中",)
