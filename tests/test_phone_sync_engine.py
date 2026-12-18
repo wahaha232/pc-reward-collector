@@ -22,7 +22,7 @@ from reward_collector.ad_rules import (
 )
 from reward_collector.adb import Foreground
 from reward_collector.apps.hahago import HahagoApp
-from reward_collector.claim_rules import is_claim_question, refusal_text, success_text
+from reward_collector.claim_rules import claim_question_buttons, is_claim_question, refusal_text, success_text
 from reward_collector.redirect import classify_destination
 from tests.test_p0_fixes import FakeAdb, H, W, make_bitwalk, snap
 from tests.test_p1_fixes import make_app
@@ -90,17 +90,108 @@ class AfterRewardTest(unittest.TestCase):
         before = snap(self.PAGE, package=HahagoApp.package)
         question = snap(self.PAGE + [("是 否 確 認 上 傳 ?", 380, 1150, 840, 1210), ("上 傳 步 數", 640, 1400, 900, 1460)],
                         package=HahagoApp.package)
-        app = hahago_after([question])
-        self.assertEqual(app.after_reward(before, "q"), "claim_question")
-        self.assertTrue(app._answering_question)
-        # The question's button: the dialog closes, then the cap notice comes.
+        # The question is answered at once (12-18: waiting for the next sweep
+        # left it open); the dialog closes, then the cap notice comes.
         closed = snap(self.PAGE + [("載 入 中", 500, 1200, 700, 1250)], package=HahagoApp.package)
         capped = snap(self.PAGE + [("所 以 無 法 獲 得 積 分 喔", 300, 1200, 920, 1250), ("確 認", 540, 1400, 680, 1460)],
                       package=HahagoApp.package)
-        queue = [closed, capped]
-        app.capture = lambda label: queue.pop(0) if len(queue) > 1 else queue[0]
-        self.assertEqual(app.after_reward(question, "answer"), "changed")
+        app = hahago_after([question, closed, capped])
+        self.assertEqual(app.after_reward(before, "q"), "changed")
+        self.assertEqual(app.adb.taps[0], (770, 1430))
         self.assertFalse(app._answering_question)
+
+    # The 12-18 365 dialog: OCR read 「稍候再試」 but not the green 「上傳步數」.
+    QUESTION_1218 = [
+        ("您 今 日 累 計 步 數 為 22 , 838 步", 215, 1566, 1004, 1634),
+        ("是 否 確 認 上 傳 ?", 403, 1648, 806, 1704),
+        ("稍 候 再 試", 319, 1824, 507, 1869),
+    ]
+
+    def test_unread_answer_button_is_the_mirror_of_decline(self):
+        before = snap(self.PAGE, package=HahagoApp.package)
+        question = snap(self.PAGE + self.QUESTION_1218, package=HahagoApp.package)
+        done = snap(self.PAGE + [("上 傳 成 功", 420, 1100, 800, 1150), ("確 認", 540, 1400, 680, 1460)],
+                    package=HahagoApp.package)
+        app = hahago_after([question, done])
+        self.assertEqual(app.after_reward(before, "q"), "confirmed")
+        self.assertEqual(app.adb.taps[0], (W - 413, 1846))
+
+    def test_question_still_open_after_answer_is_closed(self):
+        before = snap(self.PAGE, package=HahagoApp.package)
+        question = snap(self.PAGE + self.QUESTION_1218, package=HahagoApp.package)
+        app = hahago_after([question])
+        self.assertEqual(app.after_reward(before, "q"), "claim_question")
+        # Answer, then (still open) 稍候再試 so it blocks nothing afterwards.
+        self.assertEqual(app.adb.taps, [(W - 413, 1846), (413, 1846)])
+
+
+class ClaimQuestionButtonsTest(unittest.TestCase):
+    def lines(self, rows):
+        return snap(rows).ocr.lines
+
+    def test_read_answer_wins(self):
+        rows = [("是 否 確 認 上 傳 ?", 380, 1150, 840, 1210), ("稍 候 再 試", 300, 1400, 500, 1460),
+                ("上 傳 步 數", 700, 1400, 900, 1460)]
+        self.assertEqual(claim_question_buttons(self.lines(rows), W, H), ((800, 1430), (400, 1430)))
+
+    def test_no_question_no_buttons(self):
+        rows = [("稍 候 再 試", 300, 1400, 500, 1460)]
+        self.assertEqual(claim_question_buttons(self.lines(rows), W, H), (None, None))
+
+    def test_centred_decline_is_not_mirrored(self):
+        rows = [("是 否 確 認 上 傳 ?", 380, 1150, 840, 1210), ("取 消", 560, 1400, 660, 1460)]
+        self.assertEqual(claim_question_buttons(self.lines(rows), W, H), (None, (610, 1430)))
+
+    def test_buttons_far_below_are_ignored(self):
+        rows = [("是 否 確 認 上 傳 ?", 380, 1150, 840, 1210), ("上 傳 步 數", 700, 2400, 900, 2460)]
+        self.assertEqual(claim_question_buttons(self.lines(rows), W, H), (None, None))
+
+
+@patch("reward_collector.apps.base.time.sleep", lambda *_: None)
+@patch("reward_collector.apps.tab_nav.time.sleep", lambda *_: None)
+class TabBehindQuestionTest(unittest.TestCase):
+    TABS = [("首 頁", 106, 2495, 174, 2529), ("365", 288, 2496, 367, 2529), ("個 人", 1046, 2496, 1114, 2528)]
+
+    def test_question_is_closed_before_the_tab_tap(self):
+        question = snap(self.TABS + AfterRewardTest.QUESTION_1218, package=HahagoApp.package)
+        clear = snap(self.TABS, package=HahagoApp.package)
+        app = hahago_after([question, clear])
+        app.TAB_WATCH_SECONDS = 0
+        self.assertTrue(app._open_tab_step("個人"))
+        self.assertEqual(app.adb.taps, [(413, 1846), (1080, 2512)])
+
+    def test_question_that_stays_blocks_the_tab(self):
+        question = snap(self.TABS + AfterRewardTest.QUESTION_1218, package=HahagoApp.package)
+        app = hahago_after([question])
+        self.assertFalse(app._open_tab_step("個人"))
+        self.assertEqual(app.adb.taps, [(413, 1846)])
+
+
+class GivenUpAdTest(unittest.TestCase):
+    FYBER = "com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity"
+
+    def test_same_ad_right_after_giving_up(self):
+        app = make_bitwalk()
+        app._given_up_ad = (self.FYBER, time.monotonic())
+        self.assertTrue(app._same_ad_given_up(snap([], activity=self.FYBER)))
+        self.assertFalse(app._same_ad_given_up(snap([], activity=AD)))
+        app._given_up_ad = (self.FYBER, time.monotonic() - 120)
+        self.assertFalse(app._same_ad_given_up(snap([], activity=self.FYBER)))
+
+    def test_leftover_given_up_ad_restarts_without_waiting(self):
+        app = make_bitwalk()
+        app.adb = FakeAdb()
+        app.adb.restart_app = lambda package: None
+        app.clean_restarts = 0
+        app.max_clean_restarts = 5
+        app.launch_wait = 0
+        app._given_up_ad = (self.FYBER, time.monotonic())
+        app._looks_like_ad = lambda snapshot: True
+        app.handle_ad = lambda *a, **k: self.fail("waited on the given-up ad again")
+        with patch("reward_collector.apps.base.time.sleep", lambda *_: None):
+            self.assertTrue(app._recover_main_screen(snap([], activity=self.FYBER)))
+        self.assertEqual(app.clean_restarts, 1)
+        self.assertIsNone(app._given_up_ad)
 
     def test_late_refusal_ends_the_wait_unpaid(self):
         capped = snap([("無 法 獲 得 積 分", 300, 1200, 920, 1250), ("確 認", 540, 1400, 680, 1460)],
@@ -240,3 +331,15 @@ class RemoteAdBandTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NotifyNoRewardsTest(unittest.TestCase):
+    def test_rewards_without_taps_are_not_empty(self):
+        from reward_collector import cli
+
+        sent: list[str] = []
+        with patch.object(cli, "notify", lambda title, body: sent.append(body)):
+            cli.notify_no_rewards([{"app": "cashzine", "tapped": [], "rewards": 4, "errors": []}], False, False)
+            self.assertEqual(sent, [])
+            cli.notify_no_rewards([{"app": "cashzine", "tapped": [], "rewards": 0, "errors": []}], False, False)
+            self.assertEqual(sent, ["目前選取的 App 都沒有可收取獎勵。"])

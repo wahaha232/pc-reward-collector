@@ -19,6 +19,7 @@ from ..ad_rules import (
 )
 from ..claim_rules import (
     REFUSAL_CLOSE_TERMS,
+    claim_question_buttons,
     find_exact,
     is_claim_question,
     is_received_sheet,
@@ -667,11 +668,28 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             self._run_started = None
         return result
 
+    GIVEN_UP_AD_SECONDS = 60.0
+
+    def _same_ad_given_up(self, snapshot: Snapshot) -> bool:
+        """The ad on screen is the one just given up on (Back did not close it)."""
+        given_up = getattr(self, "_given_up_ad", None)
+        if not given_up:
+            return False
+        activity, when = given_up
+        if time.monotonic() - when > self.GIVEN_UP_AD_SECONDS:
+            return False
+        return bool(activity) and activity == (snapshot.foreground.activity or "")
+
     def _recover_main_screen(self, snapshot: Snapshot) -> bool:
         """Try to get back to the app's main screen."""
         if self._looks_like_ad(snapshot):
             self.logger.event("leftover_ad", app=self.key, foreground=snapshot.foreground.component)
-            outcome = self.handle_ad()
+            if self._same_ad_given_up(snapshot):
+                self.logger.console(f"[{self.name}] 剛判定卡住的同一則廣告還在，不再重等")
+                self.logger.event("leftover_ad_given_up", app=self.key, foreground=snapshot.foreground.component)
+                outcome = "ad_timeout"
+            else:
+                outcome = self.handle_ad()
             if outcome == "ad_timeout":
                 if self.clean_restarts < self.max_clean_restarts:
                     self.clean_restarts += 1
@@ -679,6 +697,7 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
                         f"[{self.name}] 廣告關不掉，重新開啟 App（{self.clean_restarts}/{self.max_clean_restarts}）"
                     )
                     self.logger.event("clean_restart", app=self.key, count=self.clean_restarts)
+                    self._given_up_ad = None
                     try:
                         self.adb.restart_app(self.package)
                         self.adb.wait_for_package(self.package, timeout=self.launch_wait + 6)
@@ -855,7 +874,8 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
                 elif outcome == "info_dialog":
                     self._ad_supply_gaps += 1
                     info_hits[key] = info_hits.get(key, 0) + 1
-                    if info_hits[key] > self.info_dialog_retries:
+                    retries = 0 if getattr(self, "_supply_retry_round", False) else self.info_dialog_retries
+                    if info_hits[key] > retries:
                         attempts[key] = self.max_repeat_per_target
                         self.logger.console(f"[{self.name}] 這個按鈕暫時沒有廣告可看，先略過：{candidate.text!r}")
                         self.logger.event("ad_unavailable", app=self.key, tab=tab, text=candidate.text)
@@ -949,8 +969,10 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
     def _sweep_tab_order(self, result: CollectResult, attempts: dict, info_hits: dict):
         supply_waits = 0
         rewards_at_wait = -1
+        self._supply_retry_round = False
         while True:
             yield from self.collection_tabs or ("",)
+            self._supply_retry_round = False
             if not self.repeatable_rewards or getattr(self, "_ad_supply_gaps", 0) <= 0:
                 return
             if result.rewards > rewards_at_wait:
@@ -968,6 +990,9 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             self._wait_active(seconds)
             attempts.clear()
             info_hits.clear()
+            # After a supply wait one "no ad" answer is enough: skip the extra
+            # 8 s retry per button (BITWALK 12-18 spent ~6 min on 3 empty rounds).
+            self._supply_retry_round = True
 
     def _wait_active(self, seconds: float) -> None:
         """Wait, still answering pause / stop and the run-time limit."""
@@ -1068,7 +1093,17 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             return "confirmed"
         if is_claim_question(snapshot.ocr.text):
             self.logger.event("claim_question", app=self.key)
-            self._answering_question = True
+            if not answered:
+                # Answer it now: OCR may not read the answer button at all, so
+                # waiting for the next sweep left the dialog open (HAHAGO 12-18).
+                answer, _decline = claim_question_buttons(snapshot.ocr.lines, *self._dims(snapshot))
+                if answer is not None:
+                    self.logger.console(f"[{self.name}] 確認框：按確認 @ {answer}")
+                    self.logger.event("claim_question_answer", app=self.key, center=answer)
+                    if self._tap_checked(answer, "claim_answer", "claim_answer"):
+                        self._answering_question = True
+                        return self.after_reward(snapshot, f"{label}_answer", expect_ad=expect_ad)
+            self._close_claim_question(snapshot)
             return "claim_question"
         if self._looks_like_dialog(snapshot):
             confirm = self._find_dialog_confirm(snapshot)
@@ -1096,6 +1131,19 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             self.logger.event("question_answered", app=self.key)
             return "confirmed" if self._await_late_confirm(f"{label}_answer", before) else "changed"
         return "changed"
+
+    def _close_claim_question(self, snapshot: Snapshot) -> bool:
+        """Close a claim question that could not be answered, so it blocks nothing."""
+        if not is_claim_question(snapshot.ocr.text):
+            return False
+        _answer, decline = claim_question_buttons(snapshot.ocr.lines, *self._dims(snapshot))
+        self.logger.event("claim_question_closed", app=self.key, center=decline)
+        if decline is not None:
+            self.adb.tap(*decline)
+        else:
+            self.adb.keyevent("BACK")
+        time.sleep(1.2)
+        return True
 
     def _close_after_success(self, snapshot: Snapshot) -> None:
         close = self._find_dialog_confirm(snapshot)

@@ -153,6 +153,7 @@ class AdSessionMixin:
         back_presses = 0
         stuck_reason: str | None = None
         remote_host_logged = False
+        last_activity = ""
         paused_mark = self.control.paused_seconds
         while True:
             self.control.checkpoint()
@@ -185,6 +186,7 @@ class AdSessionMixin:
             snapshot = self.capture(f"ad_{index:02d}")
             index += 1
             foreground = snapshot.foreground
+            last_activity = foreground.activity or ""
             ad_cap = self._ad_timeout_for(foreground.activity)
             moloco_cap = _base_attr("MOLOCO_AD_TIMEOUT", MOLOCO_AD_TIMEOUT)
             if "moloco" in (foreground.activity or "").lower():
@@ -529,6 +531,9 @@ class AdSessionMixin:
         if ad_seen:
             self.logger.console(f"[{self.name}] 廣告未見關閉鈕，返回 App")
             self.logger.event("ad_timeout", app=self.key, back_presses=back_presses)
+            # Remember it: if Back does not close it, the leftover-ad check must
+            # not wait the whole timeout on the same ad again (BITWALK Fyber 12-18).
+            self._given_up_ad = (last_activity, time.monotonic())
             self.adb.keyevent("BACK")
             time.sleep(1.5)
             self.recover_to_app()

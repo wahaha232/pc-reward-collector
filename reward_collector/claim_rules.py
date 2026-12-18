@@ -51,6 +51,37 @@ def is_claim_question(page_text: str) -> bool:
     return any(normalize_loose(term) in loose for term in CLAIM_QUESTION_TERMS)
 
 
+# Buttons of that question. Windows OCR often misses the white-on-green answer
+# button entirely (HAHAGO 12-18: only 「稍候再試」 was read), so the answer is
+# also found as the mirror of the decline button across the screen centre.
+CLAIM_ANSWER_TERMS = ("上傳步數", "上传步数", "確認上傳", "確認領取", "確認簽到", "確認", "確定", "領取", "簽到", "是")
+CLAIM_DECLINE_TERMS = ("稍候再試", "稍后再试", "稍後再試", "取消", "下次再說", "否", "不要")
+
+
+def claim_question_buttons(lines, width: int, height: int):
+    """(answer_point, decline_point) of a claim question on screen; either may be None."""
+    question = None
+    for line in lines:
+        loose = normalize_loose(line.text)
+        if any(normalize_loose(term) in loose for term in CLAIM_QUESTION_TERMS):
+            question = line
+            break
+    if question is None:
+        return None, None
+    top = question.bounds.y2
+    bottom = top + height * 0.2
+    below = [line for line in lines if top < line.center[1] <= bottom]
+    answer = find_exact(below, CLAIM_ANSWER_TERMS)
+    decline = find_exact(below, CLAIM_DECLINE_TERMS)
+    decline_point = decline.center if decline is not None else None
+    if answer is not None:
+        return answer.center, decline_point
+    if decline is not None and abs(decline.center[0] - width / 2) > width * 0.12:
+        cx, cy = decline.center
+        return (width - cx, cy), decline_point
+    return None, decline_point
+
+
 def is_received_sheet(lines_text: Iterable[str]) -> bool:
     """AHEALTH's "2p 已領取！" sheet."""
     return any(RECEIVED_SHEET.search(normalize_loose(text or "")) for text in lines_text)

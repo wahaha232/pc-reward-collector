@@ -929,7 +929,13 @@ def send_run_report(logger, summary: dict) -> int:
 def notify_no_rewards(results: list[dict], dry_run: bool, no_notify: bool) -> None:
     if dry_run or no_notify or not results:
         return
-    empty = [item for item in results if not item.get("tapped") and not item.get("errors")]
+    # CASHZINE collects through its own flows and leaves "tapped" empty, so
+    # rewards count too (12-18: 4 collected, yet "沒有可收取獎勵" was shown).
+    empty = [
+        item
+        for item in results
+        if not item.get("tapped") and not item.get("rewards") and not item.get("errors")
+    ]
     if not empty:
         return
     if len(empty) == len(results):

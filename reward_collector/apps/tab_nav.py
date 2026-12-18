@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 from ..adb import AdbError
+from ..claim_rules import is_claim_question
 from ..screen import Snapshot, Target
 from ..ui import normalize_loose
 
@@ -70,6 +71,16 @@ class TabNavMixin:
 
     def _open_tab_step(self, tab: str) -> bool:
         snapshot = self.capture(f"tab_{tab}_before")
+        if is_claim_question(snapshot.ocr.text):
+            # A modal question covers the tab bar: taps behind it do nothing,
+            # yet OCR still reads the dimmed tab names (HAHAGO 12-18).
+            self.logger.console(f"[{self.name}] 切換頁籤前先關閉確認框")
+            self._close_claim_question(snapshot)
+            snapshot = self.capture(f"tab_{tab}_before_cleared")
+            if is_claim_question(snapshot.ocr.text):
+                self.logger.console(f"[{self.name}] 確認框關不掉，無法切換頁籤 {tab!r}")
+                self.logger.event("tab_blocked_by_dialog", app=self.key, tab=tab)
+                return False
         target = snapshot.find([tab], avoid=(), prefer_nodes=self.use_nodes)
         fallback = False
         if target is not None:
