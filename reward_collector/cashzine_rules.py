@@ -69,11 +69,21 @@ def _target(line, source: str) -> Target:
     return Target(text=line.text, bounds=line.bounds, score=100, source=source)
 
 
+# Windows OCR reads a capital I as l / 1 / | ("lnvite", 12-18: every Invite-page
+# step - check-in, +60, reading, Shorts - was skipped). Folded on both sides,
+# so words that matched before still match.
+_I_FOLD = str.maketrans({"l": "i", "1": "i", "|": "i"})
+
+
+def _fold(text: str) -> str:
+    return loose(text).translate(_I_FOLD)
+
+
 def exact(snapshot, word: str, area: Callable[[Bounds], bool] | None = None):
     """First line whose loose text equals ``word`` (and lies in ``area``)."""
-    wanted = loose(word)
+    wanted = _fold(word)
     for line in _lines(snapshot):
-        if loose(line.text) == wanted and (area is None or area(line.bounds)):
+        if _fold(line.text) == wanted and (area is None or area(line.bounds)):
             return line
     return None
 
@@ -103,6 +113,20 @@ def bottom_tab(snapshot, name: str) -> Target | None:
 
 def has_bottom_bar(snapshot) -> bool:
     return sum(1 for name in CHROME_TERMS if bottom_tab(snapshot, name) is not None) >= 2
+
+
+def money_bag(snapshot) -> Target | None:
+    """The money bag left of the "Cashzine" title on Home / Shorts: it opens
+    Invite > Offer too (checked on the phone 12-18), a second way in when the
+    Invite tab is not read. Needs the title and the bottom bar on screen."""
+    w, h = _dims(snapshot)
+    title = exact(snapshot, "Cashzine", lambda b: b.y2 <= h * 0.10)
+    if title is None or not has_bottom_bar(snapshot):
+        return None
+    cx, cy = round(w * 0.08), title.center[1]
+    half = round(w * 0.05)
+    return Target(text="[money bag]", bounds=Bounds(cx - half, cy - half, cx + half, cy + half), score=80,
+                  source="money_bag")
 
 
 def top_tab(snapshot, name: str) -> Target | None:
@@ -416,7 +440,7 @@ def offer_tier_claim(snapshot, kind: str) -> Target | None:
     _, h = _dims(snapshot)
     found = [
         line for line in _lines(snapshot)
-        if loose(line.text) == "claim"
+        if _fold(line.text) == _fold("claim")
         and line.bounds.y2 <= anchor.bounds.y1
         and anchor.bounds.y1 - line.bounds.y2 < OFFER_TIER_WINDOW
         and line.bounds.y1 > h * 0.10
@@ -446,7 +470,7 @@ def shorts_extra_watch_now(snapshot) -> Target | None:
     _, h = _dims(snapshot)
     found = [
         line for line in _lines(snapshot)
-        if loose(line.text) == "watchnow"
+        if _fold(line.text) == _fold("watchnow")
         and line.bounds.y1 >= anchor.bounds.y1
         and line.bounds.y1 - anchor.bounds.y2 < OFFER_TIER_WINDOW
         and line.bounds.y2 < h * 0.88
@@ -505,7 +529,7 @@ def lucky_entry(snapshot) -> Target | None:
         return None
     buttons = [
         line for line in _lines(snapshot)
-        if loose(line.text) == "gogetitnow"
+        if _fold(line.text) == _fold("gogetitnow")
         and title.bounds.y1 - 60 <= line.center[1] <= title.bounds.y2 + 320
         and line.bounds.y2 < h * 0.88
     ]
@@ -646,7 +670,7 @@ def read_now_button(snapshot) -> Target | None:
     _, h = _dims(snapshot)
     found = [
         line for line in _lines(snapshot)
-        if loose(line.text) == "readnow" and line.bounds.y1 > h * 0.12 and line.bounds.y2 < h * 0.88
+        if _fold(line.text) == _fold("readnow") and line.bounds.y1 > h * 0.12 and line.bounds.y2 < h * 0.88
     ]
     return _target(min(found, key=lambda line: line.bounds.y1), "read_now") if found else None
 
@@ -677,7 +701,7 @@ def _three_columns(snapshot, title_line, min_len: int, source: str) -> list[Targ
 
 
 def book_cover_candidates(snapshot) -> list[Target]:
-    title = next((line for line in _lines(snapshot) if loose(line.text) == "editorschoice"), None)
+    title = next((line for line in _lines(snapshot) if _fold(line.text) == _fold("editorschoice")), None)
     if title is None:
         return []
     return _three_columns(snapshot, title, 4, "book_cover")
@@ -703,7 +727,7 @@ def _top_right(snapshot, line) -> bool:
 
 def reader_claim(snapshot) -> Target | None:
     for line in _lines(snapshot):
-        if loose(line.text) == "claim" and _top_right(snapshot, line):
+        if _fold(line.text) == _fold("claim") and _top_right(snapshot, line):
             return _target(line, "reader_claim")
     return None
 
@@ -749,7 +773,7 @@ def shorts_entry(snapshot) -> Target | None:
     title = next(
         (
             line for line in _lines(snapshot)
-            if loose(line.text) == "earnedbywatchingshorts" and line.bounds.y1 > h * 0.10 and line.bounds.y2 < h * 0.85
+            if _fold(line.text) == _fold("earnedbywatchingshorts") and line.bounds.y1 > h * 0.10 and line.bounds.y2 < h * 0.85
         ),
         None,
     )
@@ -757,7 +781,7 @@ def shorts_entry(snapshot) -> Target | None:
         return None
     buttons = [
         line for line in _lines(snapshot)
-        if loose(line.text) == "watchnow"
+        if _fold(line.text) == _fold("watchnow")
         and title.bounds.y1 - 40 <= line.center[1] <= title.bounds.y2 + 260
         and line.bounds.y2 < h * 0.88
     ]
@@ -807,10 +831,10 @@ def earn_panel(snapshot) -> bool:
 def tier_claim(snapshot) -> Target | None:
     _, h = _dims(snapshot)
     for line in _lines(snapshot):
-        if loose(line.text) == "claim" and not _top_right(snapshot, line) and line.bounds.y1 > h * 0.3:
+        if _fold(line.text) == _fold("claim") and not _top_right(snapshot, line) and line.bounds.y1 > h * 0.3:
             return _target(line, "tier_claim")
     for line in _lines(snapshot):
-        if loose(line.text) == "claimnow" and line.bounds.y1 > h * 0.3:
+        if _fold(line.text) == _fold("claimnow") and line.bounds.y1 > h * 0.3:
             return _target(line, "tier_claim")
     return None
 

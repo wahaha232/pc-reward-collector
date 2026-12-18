@@ -343,3 +343,30 @@ class NotifyNoRewardsTest(unittest.TestCase):
             self.assertEqual(sent, [])
             cli.notify_no_rewards([{"app": "cashzine", "tapped": [], "rewards": 0, "errors": []}], False, False)
             self.assertEqual(sent, ["目前選取的 App 都沒有可收取獎勵。"])
+
+
+class CashzineCapitalIMisreadTest(unittest.TestCase):
+    # 12-18 home bar as Windows OCR read it: "Invite" came out as "lnvite".
+    BAR = [("Home", 69, 2510, 175, 2541), ("Shorts", 308, 2510, 422, 2541),
+           ("lnvite", 563, 2510, 658, 2541), ("Follow", 798, 2510, 912, 2541)]
+
+    def test_invite_tab_read_as_lnvite(self):
+        from reward_collector import cashzine_rules as rules
+
+        bar = snap(self.BAR, package=rules.PACKAGE)
+        self.assertEqual(rules.bottom_tab(bar, "Invite").text, "lnvite")
+        self.assertEqual(rules.bottom_tab(bar, "Follow").text, "Follow")
+        self.assertIsNone(rules.bottom_tab(bar, "Me"))
+
+    def test_money_bag_opens_offer_when_invite_is_unread(self):
+        from reward_collector import cashzine_rules as rules
+
+        title = [("Cashzine", 448, 162, 771, 228)]
+        no_invite = [line for line in self.BAR if line[0] != "lnvite"]
+        home = snap(title + no_invite, package=rules.PACKAGE)
+        self.assertIsNone(rules.bottom_tab(home, "Invite"))
+        # The tap that opened Invite > Offer on the phone (12-18) was (98, 197).
+        self.assertEqual(rules.money_bag(home).center, (98, 195))
+        # Not on other pages: no title, or no bottom bar.
+        self.assertIsNone(rules.money_bag(snap(no_invite, package=rules.PACKAGE)))
+        self.assertIsNone(rules.money_bag(snap(title, package=rules.PACKAGE)))

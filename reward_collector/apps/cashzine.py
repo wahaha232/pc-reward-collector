@@ -1070,7 +1070,11 @@ class CashzineApp(BaseApp):
             return None
         snapshot = self.capture(f"{label}_bar")
         invite = rules.bottom_tab(snapshot, "Invite")
-        if invite is None or not self._cz_tap(invite, "cz_invite_tap"):
+        event = "cz_invite_tap"
+        if invite is None:
+            invite = rules.money_bag(snapshot)
+            event = "cz_money_bag_tap"
+        if invite is None or not self._cz_tap(invite, event):
             self.logger.event("cz_invite_not_open", app=self.key)
             return None
         time.sleep(2.0)
