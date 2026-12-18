@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import re
+import time
 
+from ..screen import Snapshot
+from ..ui import normalize_loose
 from .base import BaseApp, TabScroll
 
 
@@ -17,7 +20,11 @@ class AHealthApp(BaseApp):
         "福利": (720, 2550),
     }
     tab_paths = {"步行": ("首頁", "步行"), "睡眠": ("首頁", "睡眠")}
-    # Never scroll the home page down: "更多健康習慣" starts exercise tracking.
+    # Never scroll the home page far down: "更多健康習慣" starts exercise
+    # tracking. Since 12-18 a 「完整記錄飲食」 card at the top pushes the
+    # 健康年齡獎勵 strip behind the tab bar and the 步行/睡眠 cards off screen,
+    # so the home page is stepped slowly until the wanted title is in the upper
+    # half (see _reveal_home_text), and stops at 「更多健康習慣」.
     tab_scrolls = {
         "首頁": TabScroll(pages=6, horizontal=True, at_y=0.75),
         # One coin per 500 steps, about 2 per screen: 20,000 steps are 40 coins.
@@ -96,3 +103,83 @@ class AHealthApp(BaseApp):
     ad_timeout = 60.0
     max_rewards = 60
     max_repeat_per_target = 2
+
+    # Home-page titles to bring into the upper half before the step runs.
+    HOME_REVEAL = {"首頁": "健康年齡獎勵", "步行": "步行", "睡眠": "睡眠"}
+    HOME_STRIP_TITLE = "健康年齡獎勵"
+    HOME_STOP_TITLE = "更多健康習慣"
+    REVEAL_TOP = 0.15
+    REVEAL_BOTTOM = 0.55  # strip title: its cards must clear the tab bar
+    REVEAL_CARD_BOTTOM = 0.7  # 步行/睡眠 card titles are tapped directly
+    REVEAL_STEPS = 8
+    # The strip's cards sit about 0.05-0.18 h under its title (12-18 screens).
+    STRIP_SWIPE_BELOW = 0.10
+
+    def _open_tab_step(self, tab: str) -> bool:
+        if tab != "首頁" and tab in self.HOME_REVEAL:
+            self._reveal_home_text(self.HOME_REVEAL[tab], exact=True)
+        opened = super()._open_tab_step(tab)
+        if opened and tab == "首頁":
+            self._reveal_home_text(self.HOME_REVEAL[tab], exact=False)
+        return opened
+
+    def _home_line(self, snapshot: Snapshot, term: str, exact: bool):
+        wanted = normalize_loose(term)
+        height = self._dims(snapshot)[1]
+        for line in snapshot.ocr.lines:
+            # Skip the status bar and the bottom tab bar (its 「健康年齡」 tab).
+            if not (height * 0.04 < line.bounds.y1 and line.bounds.y2 < height * 0.86):
+                continue
+            value = normalize_loose(line.text)
+            if (value == wanted) if exact else (wanted in value):
+                return line
+        return None
+
+    def _reveal_home_text(self, term: str, exact: bool) -> bool:
+        """Step the home page slowly until ``term`` sits in the upper half."""
+        for step in range(self.REVEAL_STEPS):
+            snapshot = self.capture(f"reveal_{term}_{step}")
+            if snapshot.foreground.package and snapshot.foreground.package != self.package:
+                return False
+            if self._on_sub_page(snapshot):
+                return False
+            width, height = self._dims(snapshot)
+            line = self._home_line(snapshot, term, exact)
+            stop = self._home_line(snapshot, self.HOME_STOP_TITLE, exact=False)
+            bottom = self.REVEAL_CARD_BOTTOM if exact else self.REVEAL_BOTTOM
+            target_y = height * (self.REVEAL_TOP + bottom) / 2
+            if line is not None:
+                cy = line.center[1]
+                if height * self.REVEAL_TOP <= cy <= height * bottom:
+                    self.logger.event("home_revealed", app=self.key, term=term, y=cy, steps=step)
+                    return True
+                delta = cy - target_y
+            elif stop is not None:
+                # Past the wanted title: go back up.
+                delta = -height * 0.35
+            else:
+                delta = height * 0.35
+            if delta > 0 and stop is not None and (line is None or stop.center[1] < line.center[1]):
+                # Never scroll further toward the exercise list.
+                break
+            delta = max(-height * 0.35, min(height * 0.35, delta))
+            x = int(width * 0.5)
+            start = int(height * 0.6)
+            self.logger.event("home_reveal_scroll", app=self.key, term=term, delta=int(delta))
+            # Slow swipe: no fling, so the page moves about the finger distance.
+            self.adb.swipe(x, start, x, int(start - delta), 900)
+            time.sleep(1.0)
+        self.logger.console(f"[{self.name}] 首頁找不到「{term}」")
+        self.logger.event("home_reveal_failed", app=self.key, term=term)
+        return False
+
+    def _scroll_page(self, spec: TabScroll, snapshot: Snapshot | None) -> None:
+        if spec.horizontal and getattr(self, "_collect_tab", None) == "首頁" and snapshot is not None:
+            line = self._home_line(snapshot, self.HOME_STRIP_TITLE, exact=False)
+            if line is not None:
+                width, height = self._dims(snapshot)
+                y = int(line.center[1] + height * self.STRIP_SWIPE_BELOW)
+                if y < height * 0.8:
+                    self.adb.swipe(int(width * 0.85), y, int(width * 0.15), y, 400)
+                    return
+        super()._scroll_page(spec, snapshot)
