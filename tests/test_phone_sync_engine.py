@@ -370,3 +370,31 @@ class CashzineCapitalIMisreadTest(unittest.TestCase):
         # Not on other pages: no title, or no bottom bar.
         self.assertIsNone(rules.money_bag(snap(no_invite, package=rules.PACKAGE)))
         self.assertIsNone(rules.money_bag(snap(title, package=rules.PACKAGE)))
+
+
+class CashzineMergedCoinTest(unittest.TestCase):
+    """12-18: a coin over yellow cover lettering ("Heiress") joined it into one
+    155x188 blob (fill 0.48) and was never tapped."""
+
+    @staticmethod
+    def image():
+        import numpy as np
+        import cv2
+
+        img = np.full((2712, 1220, 3), 255, np.uint8)
+        gold = (40, 200, 245)  # BGR, inside the coin hue band
+        cv2.circle(img, (293, 1648), 58, gold, -1)
+        cv2.rectangle(img, (281, 1612), (297, 1628), (200, 230, 250), -1)  # small pale icon
+        for x in (210, 260, 310):  # 12 px letter strokes touching the coin
+            cv2.line(img, (x, 1690), (x + 30, 1760), gold, 12)
+        cv2.circle(img, (1110, 1900), 50, gold, 14)  # promo bag: a thick ring, 14 px
+        return img
+
+    def test_merged_coin_found_ring_not(self):
+        from reward_collector import cashzine_rules as rules
+
+        coins = rules.find_coins(self.image())
+        self.assertEqual(len(coins), 1, coins)
+        cx, cy = coins[0].center
+        self.assertLess(abs(cx - 293), 45)
+        self.assertLess(abs(cy - 1648), 45)

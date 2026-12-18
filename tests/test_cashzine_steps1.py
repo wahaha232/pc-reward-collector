@@ -91,12 +91,17 @@ class LuckyTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def test_closed_hours(self):
+    def test_no_hour_gate(self):
+        # 19:27 on 12-18 fell between the old table's sessions and was skipped;
+        # the wheel page decides now, so the step always opens it.
         app = make_app(self.tmp.name, [snap([])])
-        app._current_hour = lambda: 4
+        app._current_hour = lambda: 19
+        opened: list[str] = []
+        app._cz_open_offer = lambda label: opened.append(label)
         app._step_lucky()
-        self.assertIn("cz_lucky_closed", names(app))
-        self.assertEqual(app.adb.taps, [])
+        self.assertEqual(opened, ["cz_lucky"])
+        self.assertIn("cz_lucky_try", names(app))
+        self.assertNotIn("cz_lucky_closed", names(app))
 
     def _app(self, wheel, shots):
         app = make_app(self.tmp.name, shots)

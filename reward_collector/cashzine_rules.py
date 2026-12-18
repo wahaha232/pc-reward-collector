@@ -852,6 +852,10 @@ def panel_all_claimed(snapshot) -> bool:
 COIN_MIN = 88
 COIN_MAX = 204
 COIN_BASE_WIDTH = 1220
+COIN_MERGED_MAX = 2.5  # a merged blob is at most this many coins wide / tall
+COIN_MERGED_DEPTH = 28.0  # px from the blob edge at the coin's centre (coins 31-33)
+COIN_MERGED_DEPTH_MAX = 45.0  # thicker is a big solid shape, not a coin
+COIN_TAP_RADIUS = 50
 
 
 def find_coins(image_bgr) -> list[Bounds]:
@@ -879,23 +883,42 @@ def find_coins(image_bgr) -> list[Bounds]:
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((kernel_size, kernel_size), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
     coins: list[Bounds] = []
+    merged: list[int] = []
     for index in range(1, count):
         x, y, bw, bh, area = (int(v) for v in stats[index])
+        if not h * 0.08 <= y + bh / 2 <= h * 0.87:
+            continue
         if not (coin_min <= bw <= coin_max and coin_min <= bh <= coin_max):
+            if coin_min <= max(bw, bh) <= coin_max * COIN_MERGED_MAX:
+                merged.append(index)
             continue
-        if not 0.8 <= bw / bh <= 1.25:
-            continue
-        if area / float(bw * bh) <= 0.6:
+        if not 0.8 <= bw / bh <= 1.25 or area / float(bw * bh) <= 0.6:
+            merged.append(index)
             continue
         # Solid coin: the middle third must be gold too (the hollow "0" of "$500" is a ring).
         cx1, cy1 = x + bw // 3, y + bh // 3
         middle = labels[cy1:y + 2 * bh // 3, cx1:x + 2 * bw // 3] == index
         if middle.size == 0 or middle.mean() < 0.5:
             continue
-        cy = y + bh / 2
-        if not h * 0.08 <= cy <= h * 0.87:
-            continue
         coins.append(Bounds(x, y, x + bw, y + bh))
+    if merged:
+        # A coin over yellow cover lettering joins it into one odd-shaped blob
+        # (12-18 "The lost Heiress": 155x188, fill 0.48, never tapped). The
+        # coin is the thickest part: thin strokes reach 5-15 px from the edge,
+        # a coin 31-33 px, the money-bag promo 14 (at 1220 px wide).
+        dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        radius = round(COIN_TAP_RADIUS * scale)
+        for index in merged:
+            depth = np.where(labels == index, dist, 0)
+            py, px = np.unravel_index(int(depth.argmax()), depth.shape)
+            peak = depth[py, px]
+            if not COIN_MERGED_DEPTH * scale <= peak <= COIN_MERGED_DEPTH_MAX * scale:
+                continue
+            if not h * 0.08 <= py <= h * 0.87:
+                continue
+            if any(b.x1 <= px <= b.x2 and b.y1 <= py <= b.y2 for b in coins):
+                continue
+            coins.append(Bounds(int(px) - radius, int(py) - radius, int(px) + radius, int(py) + radius))
     return sorted(coins, key=lambda b: b.center[1])
 
 

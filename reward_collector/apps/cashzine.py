@@ -269,10 +269,13 @@ class CashzineApp(BaseApp):
         return bool(limit and result.rewards >= limit)
 
     def _step_lucky(self) -> None:
+        # No hour gate: the sessions changed (user 12-18: three a day now, the
+        # old four-session table skipped 19:27). The wheel page itself says
+        # whether it can spin (chances 0 / no GO), so always look.
         hour = self._current_hour()
-        if not rules.lucky_session_open(hour):
-            self.logger.event("cz_lucky_closed", app=self.key, hour=hour)
-            return
+        self.logger.event(
+            "cz_lucky_try", app=self.key, hour=hour, old_table_open=rules.lucky_session_open(hour)
+        )
         if self._cz_open_offer("cz_lucky") is None:
             return
         wheel = self._cz_open_wheel("cz_lucky")
