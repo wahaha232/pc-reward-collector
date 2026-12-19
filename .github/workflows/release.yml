@@ -80,6 +80,7 @@ jobs:
           name: RewardCollector-portable-v${{ steps.version.outputs.version }}
           path: dist/RewardCollector-portable-v${{ steps.version.outputs.version }}.zip
           if-no-files-found: error
+          retention-days: 7
 
   release:
     needs: [security, build]
