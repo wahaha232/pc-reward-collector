@@ -109,9 +109,10 @@ class FindDeviceTest(unittest.TestCase):
         adb, _ = self._adb(b"List of devices attached\n192.168.137.219:41235 device model:2311DRK48G\n")
         self.assertEqual(find_same_device(adb), "192.168.137.219:41235")
 
-    def test_same_model_over_usb(self):
+    def test_same_model_over_usb_needs_hardware_id(self):
+        # Review v0.4.3 P1-01: the model alone never identifies the phone.
         adb, _ = self._adb(b"List of devices attached\nABC123 device model:2311DRK48G\n")
-        self.assertEqual(find_same_device(adb, known_model="2311DRK48G"), "ABC123")
+        self.assertIsNone(find_same_device(adb, known_model="2311DRK48G"))
 
     def test_other_phone_is_not_taken(self):
         adb, _ = self._adb(b"List of devices attached\nXYZ device model:Pixel_8\n")
@@ -125,7 +126,7 @@ class HandlerTest(unittest.TestCase):
         answers = iter([None, None, "192.168.137.219:41235"])
         sleeps = []
         handler = make_reconnect_handler(Control(enabled=False), None, sleep=sleeps.append)
-        with patch("reward_collector.reconnect.find_same_device", lambda a, m="": next(answers)):
+        with patch("reward_collector.reconnect.find_same_device", lambda a, m="", h="": next(answers)):
             handler(adb)
         self.assertEqual(adb.serial, "192.168.137.219:41235")
         self.assertEqual(len(sleeps), 2)
@@ -135,7 +136,7 @@ class HandlerTest(unittest.TestCase):
         adb = bare_adb()
         control = Control(enabled=False)
         handler = make_reconnect_handler(control, None, sleep=lambda s: control.stop())
-        with patch("reward_collector.reconnect.find_same_device", lambda a, m="": None):
+        with patch("reward_collector.reconnect.find_same_device", lambda a, m="", h="": None):
             with self.assertRaises(RunStopped):
                 handler(adb)
 

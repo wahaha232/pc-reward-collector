@@ -416,15 +416,41 @@ def _wait_guard_idle(adb, logger, scheduled: bool, control: Control | None = Non
     return False
 
 
+def _touch_monitor_alive(monitor) -> bool:
+    """The touch monitor reports available and its getevent process has not exited."""
+    if monitor is None or not getattr(monitor, "available", False):
+        return False
+    proc = getattr(monitor, "_process", None)
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        try:
+            if poll() is not None:
+                return False
+        except Exception:  # noqa: BLE001 - an unreadable process state is not "alive"
+            return False
+    return True
+
+
 def _wait_phone_idle(monitor, logger, control: Control | None = None) -> bool:
-    """Scheduled runs start only after 3 minutes without a touch (max 30 minutes)."""
-    if not getattr(monitor, "available", False):
-        logger.event("scheduled_no_touch_check")
-        return True
+    """Scheduled runs start only after 3 minutes without a touch (max 30 minutes).
+
+    Fail-closed (review v0.4.3 P1-02): without a working touch monitor nobody can
+    tell whether the user is holding the phone, so the scheduled run is cancelled
+    instead of being treated as idle - also when the monitor dies while waiting.
+    """
+    if not _touch_monitor_alive(monitor):
+        reason = getattr(monitor, "unavailable_reason", None) or "unavailable"
+        logger.event("scheduled_no_touch_check", reason=reason, action="cancelled")
+        print("[排程] 觸控偵測無法使用，無法確認你沒在用手機，這次排程取消", flush=True)
+        return False
     started = time.monotonic()
     told = False
     while True:
         if control is not None and control.stopped:
+            return False
+        if not _touch_monitor_alive(monitor):
+            logger.event("scheduled_touch_monitor_lost", waited=round(time.monotonic() - started))
+            print("[排程] 等待期間觸控偵測中斷，這次排程取消", flush=True)
             return False
         now = time.monotonic()
         last = getattr(monitor, "last_touch_at", 0.0) or 0.0
@@ -507,6 +533,11 @@ def _cmd_run(args, logger, control, on_started) -> int:
                 else:
                     kept.append(app_cls)
             app_classes = kept
+            if not _touch_monitor_alive(monitor):
+                # Last health check right before the first automatic tap.
+                logger.event("scheduled_touch_monitor_lost", waited=-1)
+                print("[排程] 開始前觸控偵測中斷，這次排程取消", flush=True)
+                return 5
         if getattr(args, "dim", False) and not args.dry_run:
             import atexit
 
@@ -529,6 +560,18 @@ def _cmd_run(args, logger, control, on_started) -> int:
                         reconnect_kwargs["on_reconnected"] = restart_fn
                 except (TypeError, ValueError):
                     pass
+            try:
+                accepts_hw = "hardware_id" in inspect.signature(make_reconnect_handler).parameters
+            except (TypeError, ValueError):
+                accepts_hw = False
+            if accepts_hw:
+                # Hardware serial identifies the phone across USB / new wireless ports.
+                try:
+                    hardware_id = adb.shell("getprop", "ro.serialno", timeout=10).strip()
+                except Exception:  # noqa: BLE001 - without it only the same address reconnects
+                    hardware_id = ""
+                logger.event("device_hardware_id", known=bool(hardware_id))
+                reconnect_kwargs["hardware_id"] = hardware_id
             adb.reconnect_handler = make_reconnect_handler(
                 control, logger, getattr(device, "model", ""), **reconnect_kwargs
             )

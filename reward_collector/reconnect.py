@@ -16,11 +16,24 @@ REMIND_SECONDS = 60.0
 CONNECT_TIMEOUT = 5.0
 
 
-def find_same_device(adb: Adb, known_model: str = "") -> str | None:
+def hardware_id_of(adb: Adb, serial: str) -> str:
+    """ro.serialno of `serial` (same value over USB and wireless debugging); "" if unreadable."""
+    proc = adb.raw(["-s", serial, "shell", "getprop", "ro.serialno"], timeout=CONNECT_TIMEOUT)
+    if proc is None or proc.returncode != 0:
+        return ""
+    return _decode(proc.stdout).strip()
+
+
+def find_same_device(adb: Adb, known_model: str = "", hardware_id: str = "") -> str | None:
     """Serial of the phone this run was using, if it is online again.
 
-    Wireless debugging may come back on a different port (or as an mDNS name),
-    so besides the old serial, the same IP or the same model also counts.
+    Wireless debugging may come back on a different port (or as an mDNS name)
+    and the user may switch to USB, so the address alone cannot be required.
+    A new address is accepted only when its hardware serial (ro.serialno)
+    equals the one recorded at the start of the run - a phone of the same
+    model is never taken over on the model alone (review v0.4.3 P1-01). When
+    the hardware serial was not recorded, only the same IP on a new port is
+    accepted, and only if exactly one such device is online.
     """
     old = adb.serial or ""
     if old and ":" in old and "_adb-tls" not in old:
@@ -37,14 +50,15 @@ def find_same_device(adb: Adb, known_model: str = "") -> str | None:
         if device.serial == old:
             return device.serial
     ip = old.split(":", 1)[0] if ":" in old else ""
-    for device in online:
-        if ip and device.serial.startswith(ip + ":"):
-            return device.serial
-    if known_model:
-        same_model = [device for device in online if device.model == known_model]
-        if len(same_model) == 1:
-            return same_model[0].serial
-    return None
+    same_ip = [device for device in online if ip and device.serial.startswith(ip + ":")]
+    if not hardware_id:
+        return same_ip[0].serial if len(same_ip) == 1 else None
+    candidates = same_ip + [
+        device for device in online
+        if device not in same_ip and (not known_model or not device.model or device.model == known_model)
+    ]
+    matches = [device.serial for device in candidates if hardware_id_of(adb, device.serial) == hardware_id]
+    return matches[0] if len(matches) == 1 else None
 
 
 def make_reconnect_handler(
@@ -53,6 +67,7 @@ def make_reconnect_handler(
     known_model: str = "",
     sleep: Callable[[float], None] = time.sleep,
     on_reconnected: Callable[[], None] | None = None,
+    hardware_id: str = "",
 ) -> Callable[[Adb], None]:
     nesting = {"depth": 0}
 
@@ -72,7 +87,7 @@ def make_reconnect_handler(
         )
         while True:
             control.checkpoint()
-            serial = find_same_device(adb, known_model)
+            serial = find_same_device(adb, known_model, hardware_id)
             if serial:
                 if serial != adb.serial:
                     notify(f"手機改用新的連線位址：{serial}", "device_serial_changed", old=adb.serial, new=serial)

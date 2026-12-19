@@ -247,6 +247,7 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             logger,
             self.key,
             protected_surface=lambda package: classify_destination(package, self.package) == "SYSTEM",
+            touch_source=lambda: getattr(self, "touch", None),
         )
         self.logger = logger
         self.control = control or Control(enabled=False)
@@ -378,6 +379,10 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
             self._wait_until_usable()
         self.adb.collapse_statusbar()
         self._shot_seq = getattr(self, "_shot_seq", 0) + 1
+        mark = getattr(self.adb, "mark_screen_read", None)
+        if callable(mark):
+            # A real touch after this point makes targets from this snapshot stale.
+            mark()
         snapshot = capture(
             self.adb,
             self.out_dir,
