@@ -47,6 +47,18 @@ class SheetRuleTest(unittest.TestCase):
         boxes = SHEET[1:] + [centered("抽 抽 樂", 300, 1300, 160)]
         self.assertIsNone(app._lottery_entry(snap(boxes)))
 
+    def test_entry_label_missed_by_ocr_uses_bingo_candy_row(self):
+        # run_20261221_173700 步數 page: 賓果 (199,1221) and 糖果 (746,1221) read,
+        # 抽抽樂 (≈473) missing.
+        app = make_app()
+        page = TABS + NAV + [centered("賓 果", 199, 1221, 53), centered("糖 果", 746, 1221, 53)]
+        entry = app._lottery_entry(snap(page))
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.center, (472, 1221))
+        self.assertIsNone(app._lottery_entry(snap(TABS + NAV + [centered("賓 果", 199, 1221, 53)])))
+        self.assertIsNone(app._lottery_entry(snap(SHEET + [centered("賓 果", 199, 1221, 53),
+                                                           centered("糖 果", 746, 1221, 53)])))
+
 
 def ad_snap(lines):
     from reward_collector.ocr import OcrLine, OcrResult

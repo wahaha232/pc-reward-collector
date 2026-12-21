@@ -9,7 +9,7 @@ from ..ad_rules import REMOTE_AD_HOSTS
 from ..adb import AdbError
 from ..ocr import OcrLine
 from ..screen import Snapshot, Target
-from ..ui import normalize_loose
+from ..ui import Bounds, normalize_loose
 from .base import BaseApp
 
 # "60 獲得" / "0 60 獲得" (coin icon read as 0) / "15 獲得"
@@ -438,7 +438,20 @@ class LineWalkApp(BaseApp):
         for line in snapshot.ocr.lines:
             if normalize_loose(line.text) == "抽抽樂" and line.center[1] < self._dims(snapshot)[1] * 0.8:
                 entry = line
-        return entry
+        if entry is not None:
+            return entry
+        # 2026-12-21: Windows OCR read 賓果 and 糖果 but dropped the small 抽抽樂
+        # label between them (run_20261221_173700); the 4 icons are evenly spaced.
+        row = {normalize_loose(line.text): line for line in snapshot.ocr.lines
+               if normalize_loose(line.text) in ("賓果", "糖果")}
+        bingo, candy = row.get("賓果"), row.get("糖果")
+        if bingo is None or candy is None or abs(bingo.center[1] - candy.center[1]) > 30:
+            return None
+        if candy.center[0] <= bingo.center[0]:
+            return None
+        x = (bingo.center[0] + candy.center[0]) // 2
+        b = bingo.bounds
+        return OcrLine("抽抽樂", Bounds(x - (b.x2 - b.x1) // 2, b.y1, x + (b.x2 - b.x1) // 2, b.y2))
 
     def _screen_texts(self, event: str, snapshot: Snapshot) -> None:
         """OCR text with positions, to fix a rule that missed this screen."""
