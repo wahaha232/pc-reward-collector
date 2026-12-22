@@ -22,6 +22,10 @@ CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣�
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
 
+## 0.4.9 更新（2026-12-22）
+
+- 修正視窗版閒置時卡頓：每 0.2 秒重設按鈕狀態會讓主題元件一直重畫（閒置 CPU 約降 20 倍、視窗回應從最慢 0.9 秒回到正常）。
+
 ## 0.4.8 更新（2026-12-22）
 
 - 雲端更新換版後自動刪除舊版殘留：`_update` 暫存資料夾、換檔腳本、新版已不附的舊檔（如舊版 `UI.bat`）。舊版 `_internal` 原本就會整個換掉；`runtime`、裝置紀錄等使用者資料不動。

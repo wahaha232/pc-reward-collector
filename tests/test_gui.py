@@ -162,6 +162,16 @@ class WindowTest(unittest.TestCase):
             time.sleep(0.02)
         return False
 
+    def test_idle_poll_does_not_reconfigure_widgets(self):
+        # 2026-12-22: re-setting unchanged states every 200 ms made the idle EXE lag.
+        self.window._update_buttons()
+        calls = []
+        original = self.window.start_btn.config
+        self.window.start_btn.config = lambda *a, **k: (calls.append(k), original(*a, **k))
+        self.window._update_buttons()
+        self.window._update_buttons()
+        self.assertEqual(calls, [])
+
     def test_start_pause_resume_end(self):
         seen = {}
 

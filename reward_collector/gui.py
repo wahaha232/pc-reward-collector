@@ -784,14 +784,20 @@ class RewardGui:
         busy = running or self.doctor_running
         paused = bool(self.control and self.control.paused)
         stopping = bool(self.control and self.control.stopped)
-        self.start_btn.config(state="disabled" if busy else "normal")
-        self.pause_btn.config(state="normal" if running and not paused and not stopping else "disabled")
-        self.resume_btn.config(state="normal" if running and paused else "disabled")
-        self.stop_btn.config(state="normal" if running and not stopping else "disabled")
-        self.doctor_btn.config(state="disabled" if busy else "normal")
-        self.update_btn.config(state="disabled" if busy or self._updating else "normal")
-        self.refresh_btn.config(state="disabled" if busy else "normal")
-        self.device_combo.config(state="disabled" if (busy or not self._device_map) else "readonly")
+        states = (
+            (self.start_btn, "disabled" if busy else "normal"),
+            (self.pause_btn, "normal" if running and not paused and not stopping else "disabled"),
+            (self.resume_btn, "normal" if running and paused else "disabled"),
+            (self.stop_btn, "normal" if running and not stopping else "disabled"),
+            (self.doctor_btn, "disabled" if busy else "normal"),
+            (self.update_btn, "disabled" if busy or self._updating else "normal"),
+            (self.refresh_btn, "disabled" if busy else "normal"),
+            (self.device_combo, "disabled" if (busy or not self._device_map) else "readonly"),
+        )
+        for widget, state in states:
+            # Re-setting an unchanged state still redraws the themed widget every poll (UI lag, 12-22).
+            if str(widget.cget("state")) != state:
+                widget.config(state=state)
 
 
 def _enable_dpi_awareness() -> None:
