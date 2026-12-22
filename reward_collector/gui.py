@@ -298,6 +298,9 @@ class RewardGui:
         ttk.Button(buttons, text="開啟紀錄資料夾", command=self.open_folder).pack(side="right", padx=4)
         self.doctor_btn = ttk.Button(buttons, text="檢查環境", command=self.run_doctor)
         self.doctor_btn.pack(side="right", padx=4)
+        self.update_btn = ttk.Button(buttons, text="檢查更新", command=lambda: self.check_update(manual=True))
+        self.update_btn.pack(side="right", padx=4)
+        self._updating = False
 
         # --- status
         status = ttk.Frame(root, padding=(10, 8))
@@ -329,6 +332,100 @@ class RewardGui:
         self._update_buttons()
         self.refresh_device()
         root.after(POLL_MS, self._poll)
+        if getattr(sys, "frozen", False):  # source checkouts update with git pull
+            root.after(3000, self.check_update)
+
+    # ------------------------------------------------------------ cloud update
+
+    def check_update(self, manual: bool = False) -> None:
+        if self._updating or self.running:
+            return
+        self._updating = True
+
+        def work() -> None:
+            from . import updater
+
+            try:
+                release = updater.check_latest()
+            except updater.UpdateError as exc:
+                self.events.put(("update_result", (manual, None, str(exc))))
+                return
+            self.events.put(("update_result", (manual, release, "")))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_result(self, payload) -> None:
+        from tkinter import messagebox
+
+        from . import __version__, updater
+
+        manual, release, error = payload
+        self._updating = False
+        if release is None:
+            if manual:
+                messagebox.showwarning("檢查更新", error, parent=self.root)
+            return
+        if not updater.is_newer(release.version):
+            if manual:
+                messagebox.showinfo("檢查更新", f"已是最新版本（v{__version__}）", parent=self.root)
+            return
+        if not updater.can_self_update():
+            if manual:
+                messagebox.showinfo(
+                    "檢查更新",
+                    f"有新版 v{release.version}（目前 v{__version__}）。\n"
+                    "這裡不是攜帶版 EXE（或資料夾不能寫入），請手動下載更新。",
+                    parent=self.root,
+                )
+            else:
+                self._append_log(f"[更新] 有新版 v{release.version}（目前 v{__version__}）\n")
+            return
+        if self.running:
+            self._append_log(f"[更新] 有新版 v{release.version}，收取結束後按「檢查更新」安裝\n")
+            return
+        notes = release.notes.strip()[:500]
+        if not messagebox.askyesno(
+            "有新版本",
+            f"目前 v{__version__} → 新版 v{release.version}\n\n{notes}\n\n"
+            "要現在下載並更新嗎？更新時程式會關閉，完成後自動重新開啟（紀錄與設定會保留）。",
+            parent=self.root,
+        ):
+            return
+        self._updating = True
+        self.state_var.set("下載更新中…")
+
+        def work() -> None:
+            def progress(done: int, total: int) -> None:
+                self.events.put(("update_progress", (done, total)))
+
+            try:
+                staging = updater.prepare_update(release, progress)
+            except updater.UpdateError as exc:
+                self.events.put(("update_failed", str(exc)))
+                return
+            self.events.put(("update_ready", staging))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_update(self, staging) -> None:
+        import os
+
+        from . import updater
+
+        try:
+            updater.launch_swap(Path(staging), updater.install_dir(), os.getpid())
+        except OSError as exc:
+            self._on_update_failed(f"無法啟動更新：{exc}")
+            return
+        self.root.destroy()
+
+    def _on_update_failed(self, message: str) -> None:
+        from tkinter import messagebox
+
+        self._updating = False
+        self.state_var.set("待命")
+        self.detail_var.set("")
+        messagebox.showerror("更新失敗", message, parent=self.root)
 
     # ------------------------------------------------------------ appearance
 
@@ -593,6 +690,16 @@ class RewardGui:
                 self._doctor_running = False
             elif kind == "done":
                 self._finish(payload)
+            elif kind == "update_result":
+                self._on_update_result(payload)
+            elif kind == "update_progress":
+                done, total = payload  # type: ignore[misc]
+                self.detail_var.set(f"{done / 1048576:.1f} / {total / 1048576:.1f} MB")
+            elif kind == "update_failed":
+                self._on_update_failed(str(payload))
+            elif kind == "update_ready":
+                self._apply_update(payload)
+                return
         if chunks:
             self._append_log("".join(chunks))
         self._refresh_status()
@@ -682,6 +789,7 @@ class RewardGui:
         self.resume_btn.config(state="normal" if running and paused else "disabled")
         self.stop_btn.config(state="normal" if running and not stopping else "disabled")
         self.doctor_btn.config(state="disabled" if busy else "normal")
+        self.update_btn.config(state="disabled" if busy or self._updating else "normal")
         self.refresh_btn.config(state="disabled" if busy else "normal")
         self.device_combo.config(state="disabled" if (busy or not self._device_map) else "readonly")
 

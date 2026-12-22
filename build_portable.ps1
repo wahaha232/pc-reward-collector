@@ -56,7 +56,6 @@ if ($LASTEXITCODE -ne 0) {
 
 $dist = Join-Path $PSScriptRoot "dist\RewardCollector"
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "run_portable.bat") -Destination (Join-Path $dist "run.bat") -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot "UI_portable.bat") -Destination (Join-Path $dist "UI.bat") -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "README.md") -Destination (Join-Path $dist "README.md") -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $dist "THIRD_PARTY_NOTICES.md") -Force
 
