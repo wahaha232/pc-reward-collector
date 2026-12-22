@@ -127,6 +127,22 @@ def format_device_label(device: object) -> str:
     return f"{model or serial}（{kind} {serial}）"
 
 
+def find_online_devices(adb) -> list:
+    """Online phones; when none, connect the way `run`/`doctor` do: remembered
+    addresses, then mDNS. 2026-12-22: wireless debugging had moved to a new
+    random port, the GUI only tried the stale remembered 5555 and said 未連線."""
+    from .adb import AdbError
+
+    devices = [device for device in adb.devices() if device.online]
+    if devices:
+        return devices
+    try:
+        adb.pick_device()
+    except AdbError:
+        pass
+    return [device for device in adb.devices() if device.online]
+
+
 def build_run_args(
     apps: list[str],
     stop_after: int | None,
@@ -509,10 +525,7 @@ class RewardGui:
 
                 adb = Adb()
                 adb.known_path = known_devices_path()
-                devices = [device for device in adb.devices() if device.online]
-                if not devices and adb.connect_known():
-                    devices = [device for device in adb.devices() if device.online]
-                self.events.put(("devices", devices))
+                self.events.put(("devices", find_online_devices(adb)))
             except Exception as exc:  # noqa: BLE001
                 self.events.put(("device_error", f"無法檢查：{exc}"))
 

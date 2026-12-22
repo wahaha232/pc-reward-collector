@@ -18,6 +18,40 @@ from reward_collector.cli import parse_reward_count
 from reward_collector.control import Control, RunStopped
 
 
+class FindOnlineDevicesTest(unittest.TestCase):
+    """2026-12-22: wireless debugging on a new port; the GUI must fall back to
+    pick_device (remembered addresses, then mDNS) like `run`/`doctor`."""
+
+    class FakeAdb:
+        def __init__(self, before, after, pick_error=None):
+            from reward_collector.adb import DeviceInfo
+            self.lists = [[DeviceInfo(s, "device") for s in before], [DeviceInfo(s, "device") for s in after]]
+            self.pick_error, self.picked = pick_error, 0
+
+        def devices(self):
+            return self.lists[min(self.picked, 1)]
+
+        def pick_device(self):
+            self.picked += 1
+            if self.pick_error:
+                raise self.pick_error
+
+    def test_already_online_skips_connecting(self):
+        adb = self.FakeAdb(["192.168.137.219:42781"], [])
+        self.assertEqual([d.serial for d in gui.find_online_devices(adb)], ["192.168.137.219:42781"])
+        self.assertEqual(adb.picked, 0)
+
+    def test_none_online_connects_via_pick_device(self):
+        adb = self.FakeAdb([], ["192.168.137.219:42781"])
+        self.assertEqual([d.serial for d in gui.find_online_devices(adb)], ["192.168.137.219:42781"])
+        self.assertEqual(adb.picked, 1)
+
+    def test_pick_device_error_still_lists(self):
+        from reward_collector.adb import AdbError
+        adb = self.FakeAdb([], [], pick_error=AdbError("no online device"))
+        self.assertEqual(gui.find_online_devices(adb), [])
+
+
 class RewardCountTest(unittest.TestCase):
     def test_empty_means_no_limit(self):
         for raw in ("", "  ", "0", "全部", "all"):
