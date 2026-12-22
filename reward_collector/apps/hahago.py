@@ -2,7 +2,66 @@ from __future__ import annotations
 
 import re
 
+from ..ocr import OcrLine, OcrResult
+from ..screen import Snapshot
+from ..ui import Bounds, normalize_loose
 from .base import BaseApp, TabScroll
+
+# 首頁 milestone row: x-centre (fraction of width) of each orange button
+# (run_20261222_081445: 0.135 / 0.255 / 0.374 / 0.493 / 0.613 / pill 0.806).
+MILESTONE_X = (("2k", 0.135), ("4k", 0.255), ("6k", 0.374), ("8k", 0.493), ("10k", 0.613), ("20", 0.806))
+
+
+def _orange_blobs(snapshot: Snapshot, top_term: str, bottom_term: str) -> tuple[int, list[Bounds]]:
+    """Orange (unclaimed) buttons between two OCR anchor lines: (screen width, boxes)."""
+    lines = snapshot.ocr.lines
+    top = next((l for l in lines if top_term in normalize_loose(l.text)), None)
+    bottom = next((l for l in lines if bottom_term in normalize_loose(l.text)), None)
+    if top is None or bottom is None or bottom.bounds.y1 - top.bounds.y2 < 60:
+        return 0, []
+    try:
+        import cv2
+        import numpy as np
+
+        image = cv2.imdecode(np.fromfile(str(snapshot.image), np.uint8), cv2.IMREAD_COLOR)
+    except Exception:  # noqa: BLE001 - no image: nothing to add
+        return 0, []
+    if image is None:
+        return 0, []
+    y1, y2 = top.bounds.y2 + 20, bottom.bounds.y1 - 20
+    mask = cv2.inRange(cv2.cvtColor(image[y1:y2], cv2.COLOR_BGR2HSV), (8, 120, 170), (28, 255, 255))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    boxes = []
+    for i in range(1, count):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if area >= 1500 and h >= 40:
+            boxes.append(Bounds(x, y + y1, x + w, y + y1 + h))
+    return image.shape[1], boxes
+
+
+def orange_milestones(snapshot: Snapshot) -> list[OcrLine]:
+    """Windows OCR reads nothing of the white-on-orange 2k..10k / 20 buttons
+    (2026-12-22, all six skipped). Find the orange blobs in the row between
+    「今日運動量…」 and 「線上運動會」 and name them by position."""
+    width, boxes = _orange_blobs(snapshot, "今日運動量", "線上運動會")
+    found: list[OcrLine] = []
+    for box in boxes:
+        cx = box.center[0] / width
+        label, at = min(MILESTONE_X, key=lambda item: abs(item[1] - cx))
+        if abs(at - cx) <= 0.05:
+            found.append(OcrLine(label, box))
+    return found
+
+
+def orange_upload(snapshot: Snapshot) -> list[OcrLine]:
+    """365's orange 「上傳步數」 button is not read either (2026-12-22): the wide
+    orange box on the right between 「目前符合…」 and 「…剩餘時間」 (the round
+    orange star on the left is not a button)."""
+    width, boxes = _orange_blobs(snapshot, "目前符合", "剩餘時間")
+    return [
+        OcrLine("上傳步數", box) for box in boxes
+        if box.center[0] > width * 0.55 and (box.x2 - box.x1) > 2 * (box.y2 - box.y1)
+    ]
 
 
 class HahagoApp(BaseApp):
@@ -104,3 +163,14 @@ class HahagoApp(BaseApp):
     # Finished buttons only turn grey (phone 2026-11-26 / 12-02).
     skip_no_reward_repeat = True
     skip_grey_buttons = True
+
+    def _pick_reward(self, snapshot, attempts, tab=""):
+        read = {normalize_loose(line.text) for line in snapshot.ocr.lines}
+        extra = [line for line in (*orange_milestones(snapshot), *orange_upload(snapshot))
+                 if normalize_loose(line.text) not in read]
+        if extra:
+            self.logger.event("milestones_by_color", app=self.key, labels=[line.text for line in extra])
+            ocr = OcrResult(width=snapshot.ocr.width, height=snapshot.ocr.height,
+                            lines=[*snapshot.ocr.lines, *extra], engine=snapshot.ocr.engine)
+            snapshot = Snapshot(snapshot.image, snapshot.foreground, ocr, snapshot.tree)
+        return super()._pick_reward(snapshot, attempts, tab)
