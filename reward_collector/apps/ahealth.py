@@ -83,6 +83,7 @@ class AHealthApp(BaseApp):
     # with its round ✕, never tap 「參與問卷調查」 (no points, opens a survey).
     x_dialog_terms = ("本次問卷沒有點數", "參與問卷調查", "問卷沒有點數")
     done_terms = ("完成",)
+    double_terms = ("2倍點數",)  # user 12-22: take the doubling ad on every received sheet
     blocker_screens = {"睡眠模式已開啟": "AHEALTH 睡眠模式中，請手動按「我醒了」"}
     reward_terms = (
         "領取",
@@ -179,13 +180,16 @@ class AHealthApp(BaseApp):
         return super()._pick_reward(snapshot, attempts, tab)
 
     def _done_fallback(self, snapshot: Snapshot):
-        """「完成」 (white on dark) is often unread; it sits ~0.066 h under 「5p 已領取!」."""
+        """「完成」 is often unread: ~0.064 h under 「2倍點數」, else ~0.066 h under 「5p 已領取!」."""
         width, height = self._dims(snapshot)
-        for line in snapshot.ocr.lines:
-            if RECEIVED_SHEET.search(normalize_loose(line.text)):
-                y = line.bounds.center[1] + int(height * 0.066)
-                return OcrLine("完成", Bounds(width // 2 - 150, y - 40, width // 2 + 150, y + 40))
-        return None
+        lines = snapshot.ocr.lines
+        received = next((l for l in lines if RECEIVED_SHEET.search(normalize_loose(l.text))), None)
+        if received is None:
+            return None
+        # With a 「2倍點數」 button, 0.066 h under the text lands on its top edge.
+        double = next((l for l in lines if "2倍點數" in normalize_loose(l.text)), None)
+        y = double.center[1] + int(height * 0.064) if double else received.center[1] + int(height * 0.066)
+        return OcrLine("完成", Bounds(width // 2 - 150, y - 40, width // 2 + 150, y + 40))
 
     def _open_tab_step(self, tab: str) -> bool:
         if tab != "首頁" and tab in self.HOME_REVEAL:

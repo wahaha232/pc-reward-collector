@@ -131,6 +131,8 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
     # S23: "完成" of a received sheet, screens that must never be touched, and
     # whether a reward button that just vanished counts as a collected reward.
     done_terms: tuple[str, ...] = ()
+    # Button on the received sheet that doubles the points after an ad (AHEALTH 「2倍點數」).
+    double_terms: tuple[str, ...] = ()
     blocker_screens: dict[str, str] = {}
     count_direct_claims = True
     # S25 (HAHAGO): skip buttons that gave nothing this round / grey done buttons.
@@ -902,7 +904,10 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
                     self._reward_done(result, "claimed")
                     outcome = "claimed"
                 if self.done_terms:
+                    self._doubled = False
                     received = self._close_done_sheet()
+                    if self._doubled:
+                        self._reward_done(result, "double")
                     recount = received_sheet_recount(outcome) if received else None
                     if recount == "claimed":
                         self._reward_done(result, "claimed")
@@ -1180,15 +1185,44 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
         result.skipped_reason = message
         return True
 
+    def _double_line(self, snapshot: Snapshot):
+        if not self.double_terms or not is_received_sheet(l.text for l in snapshot.ocr.lines):
+            return None
+        for line in snapshot.ocr.lines:
+            value = normalize_loose(line.text)
+            if any(normalize_loose(term) in value for term in self.double_terms):
+                if self._valid_tap_bounds(line.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
+                    return line
+        return None
+
+    def _watch_double(self, line) -> None:
+        self.logger.console(f"[{self.name}] 看廣告領 2 倍點數")
+        self.logger.event("double_points", app=self.key, text=line.text)
+        self.adb.tap(*line.center)
+        after, late_ad = self._wait_for_late_ad("double_after", True)
+        if not late_ad and self._has_app_chrome(after) and self._double_line(after) is not None:
+            # Still the same sheet: no ad today (daily limit / no fill).
+            self.logger.event("double_no_ad", app=self.key)
+            return
+        outcome = self.handle_ad(assume_ad=not late_ad)
+        self._after_ad_cleanup()
+        self.logger.event("double_outcome", app=self.key, outcome=outcome)
+        self._doubled = outcome in ("ad_closed", "ad_ended")
+
     def _done_fallback(self, snapshot: Snapshot):
         """Where 「完成」 is when OCR did not read it (app-specific); None = unknown."""
         return None
 
-    def _close_done_sheet(self) -> bool:
-        """Tap "完成" of a sheet (never "2倍點數"); returns whether it was a received sheet."""
+    def _close_done_sheet(self, allow_double: bool = True) -> bool:
+        """Take the sheet's 「2倍點數」 ad once, then tap "完成"; returns whether it was a received sheet."""
         if not self.done_terms:
             return False
         snapshot = self.capture("done_check")
+        double = self._double_line(snapshot) if allow_double else None
+        if double is not None:
+            self._watch_double(double)
+            self._close_done_sheet(allow_double=False)
+            return True
         line = find_exact(snapshot.ocr.lines, self.done_terms) or self._done_fallback(snapshot)
         if line is None:
             return False
