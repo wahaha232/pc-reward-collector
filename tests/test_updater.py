@@ -105,6 +105,7 @@ class SwapTest(unittest.TestCase):
         (install / "runtime").mkdir()
         (install / "runtime" / "keep.txt").write_text("log")
         (install / "known_devices.json").write_text("{}")
+        (install / "UI.bat").write_text("old launcher")
         (staging / "_internal").mkdir(parents=True)
         (staging / "_internal" / "new.txt").write_text("new")
         (staging / "RewardCollector.exe").write_text("new exe")
@@ -122,6 +123,8 @@ class SwapTest(unittest.TestCase):
         self.assertEqual((install / "runtime" / "keep.txt").read_text(), "log")
         self.assertTrue((install / "known_devices.json").is_file())
         self.assertFalse(staging.exists())
+        self.assertFalse((install / "UI.bat").exists())
+        self.assertFalse((install / "_update").exists())  # script + work folder removed
         self.assertIn("updated from", (install / "update.log").read_text(encoding="utf-8-sig"))
 
 

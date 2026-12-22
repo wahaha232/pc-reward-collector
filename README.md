@@ -22,6 +22,10 @@ CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣�
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
 
+## 0.4.8 更新（2026-12-22）
+
+- 雲端更新換版後自動刪除舊版殘留：`_update` 暫存資料夾、換檔腳本、新版已不附的舊檔（如舊版 `UI.bat`）。舊版 `_internal` 原本就會整個換掉；`runtime`、裝置紀錄等使用者資料不動。
+
 ## 0.4.7 更新（2026-12-22）
 
 - 修正：`--no-controls` 執行時碰手機會自動暫停，但 `control\STOP` 檔沒有作用、只能等 10 分鐘逾時；現在 STOP 檔一定能停止（PAUSE 檔在此模式仍關閉）。

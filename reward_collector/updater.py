@@ -139,8 +139,17 @@ try {
     Get-ChildItem -LiteralPath $Staging -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $Install -Recurse -Force
     }
+    # Files older versions shipped but the new one no longer has.
+    foreach ($name in @('UI.bat')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Staging $name))) {
+            Remove-Item -LiteralPath (Join-Path $Install $name) -Force -ErrorAction SilentlyContinue
+        }
+    }
     Log "updated from $Staging"
     Remove-Item -LiteralPath $Staging -Recurse -Force -ErrorAction SilentlyContinue
+    $work = Split-Path -Parent $PSCommandPath
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+    if (-not (Get-ChildItem -LiteralPath $work -Force)) { Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue }
 } catch {
     Log ("update failed: " + $_)
 }
