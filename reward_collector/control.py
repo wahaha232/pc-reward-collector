@@ -58,6 +58,9 @@ class Control:
                 self._start_file_watch(control_dir)
             if window:
                 self._start_window()
+        elif control_dir is not None:
+            # A touch still auto-pauses a --no-controls run; STOP must stay a way out.
+            self._start_file_watch(control_dir, stop_only=True)
 
     # ------------------------------------------------------------------ state
 
@@ -222,7 +225,7 @@ class Control:
         except OSError:
             pass
 
-    def _start_file_watch(self, control_dir: Path) -> None:
+    def _start_file_watch(self, control_dir: Path, stop_only: bool = False) -> None:
         try:
             control_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -230,9 +233,9 @@ class Control:
         # Leftovers from an earlier run must not pause or stop this one.
         self._remove_file(PAUSE_FILE)
         self._remove_file(STOP_FILE)
-        self._spawn(self._watch_files, "reward-control-files")
+        self._spawn(lambda: self._watch_files(stop_only), "reward-control-files")
 
-    def _watch_files(self) -> None:
+    def _watch_files(self, stop_only: bool = False) -> None:
         assert self.control_dir is not None
         paused_by_file = False
         while not self._closed.is_set():
@@ -240,7 +243,7 @@ class Control:
                 if (self.control_dir / STOP_FILE).exists():
                     self._remove_file(STOP_FILE)
                     self.stop("file")
-                has_pause = (self.control_dir / PAUSE_FILE).exists()
+                has_pause = not stop_only and (self.control_dir / PAUSE_FILE).exists()
             except OSError:
                 has_pause = False
             if has_pause and not self._paused.is_set():

@@ -1072,7 +1072,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--no-controls",
         action="store_true",
-        help="完全不提供暫停／繼續／停止（鍵盤、控制視窗、PAUSE/STOP 檔都關閉）",
+        help="不提供暫停／繼續（鍵盤、控制視窗、PAUSE 檔都關閉）；STOP 檔仍可停止",
     )
     run.add_argument("--no-window", action="store_true", help="不顯示「獎勵收取控制」視窗（鍵盤與控制檔仍可用）")
     run.add_argument(

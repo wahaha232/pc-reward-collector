@@ -53,5 +53,24 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(result, ["stopped"])
 
 
+    def test_no_controls_stop_file_ends_touch_pause(self):
+        # 2026-12-22: --no-controls run auto-paused by a touch ignored control/STOP.
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Control(enabled=False, control_dir=Path(tmp))
+            try:
+                (Path(tmp) / "PAUSE").write_text("")
+                time.sleep(0.7)
+                self.assertFalse(control.paused)  # PAUSE file stays off in this mode
+                control.pause("touch")
+                (Path(tmp) / "STOP").write_text("")
+                with self.assertRaises(RunStopped):
+                    control.checkpoint()
+            finally:
+                control.close()
+
+
 if __name__ == "__main__":
     unittest.main()
