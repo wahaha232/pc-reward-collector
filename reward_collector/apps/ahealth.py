@@ -3,9 +3,55 @@ from __future__ import annotations
 import re
 import time
 
+from ..claim_rules import RECEIVED_SHEET
+from ..ocr import OcrLine, OcrResult
 from ..screen import Snapshot
-from ..ui import normalize_loose
+from ..ui import Bounds, normalize_loose
 from .base import BaseApp, TabScroll
+
+# 「領取」 pills whose white text Windows OCR often misses (run_20261222_115832):
+# (anchor line above them, HSV low, HSV high). Pills sit within 0.16 h under it.
+PILLS = (
+    ("每走500步", (0, 0, 0), (180, 80, 70)),  # step page: black pills on a white card
+    ("每睡滿2小時", (105, 60, 150), (125, 150, 235)),  # sleep page: periwinkle on navy
+)
+
+
+def pill_lines(snapshot: Snapshot) -> list[OcrLine]:
+    """Unread 「領取」 pills found by colour, as OCR lines to tap."""
+    lines = snapshot.ocr.lines
+    height = snapshot.ocr.height
+    image = None
+    found: list[OcrLine] = []
+    for term, low, high in PILLS:
+        top = next((l for l in lines if normalize_loose(term) in normalize_loose(l.text)), None)
+        if top is None:
+            continue
+        if image is None:
+            try:
+                import cv2
+                import numpy as np
+
+                image = cv2.imdecode(np.fromfile(str(snapshot.image), np.uint8), cv2.IMREAD_COLOR)
+            except Exception:  # noqa: BLE001 - no image: nothing to add
+                return []
+            if image is None:
+                return []
+        y1, y2 = top.bounds.y2 + 20, min(image.shape[0], top.bounds.y2 + int(height * 0.16))
+        mask = cv2.inRange(cv2.cvtColor(image[y1:y2], cv2.COLOR_BGR2HSV), low, high)
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        for i in range(1, count):
+            x, y, w, h, area = (int(v) for v in stats[i])
+            # A whole pill: about 170-240 x 80-100 px; glyphs, bars and cut-off pills are not.
+            if not (140 <= w <= 400 and 60 <= h <= 160 and w >= 1.5 * h and area >= 5000):
+                continue
+            box = Bounds(x, y + y1, x + w, y + y1 + h)
+            cx, cy = box.center
+            if any("領取" in normalize_loose(l.text) and l.bounds.x1 <= cx <= l.bounds.x2
+                   and l.bounds.y1 - 40 <= cy <= l.bounds.y2 + 40 for l in lines):
+                continue  # OCR read this one
+            found.append(OcrLine("領取", box))
+    return found
 
 
 class AHealthApp(BaseApp):
@@ -32,7 +78,7 @@ class AHealthApp(BaseApp):
         "步行": TabScroll(pages=30, horizontal=True, at_y=0.36),
         "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
     }
-    alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告")
+    alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告", "新增睡眠")
     # 「聽聽好話」 survey dialog on the home page (run_20261217_105911): close it
     # with its round ✕, never tap 「參與問卷調查」 (no points, opens a survey).
     x_dialog_terms = ("本次問卷沒有點數", "參與問卷調查", "問卷沒有點數")
@@ -118,6 +164,28 @@ class AHealthApp(BaseApp):
     CARD_HINTS = {"睡眠": "睡眠時間"}
     # The strip's cards sit about 0.05-0.18 h under its title (12-18 screens).
     STRIP_SWIPE_BELOW = 0.10
+
+    def _pick_reward(self, snapshot: Snapshot, attempts, tab=""):
+        extra = pill_lines(snapshot)
+        if extra:
+            self.logger.event("pills_by_color", app=self.key, centers=[line.bounds.center for line in extra])
+            ocr = OcrResult(
+                width=snapshot.ocr.width,
+                height=snapshot.ocr.height,
+                lines=[*snapshot.ocr.lines, *extra],
+                engine=snapshot.ocr.engine,
+            )
+            snapshot = Snapshot(snapshot.image, snapshot.foreground, ocr, snapshot.tree)
+        return super()._pick_reward(snapshot, attempts, tab)
+
+    def _done_fallback(self, snapshot: Snapshot):
+        """「完成」 (white on dark) is often unread; it sits ~0.066 h under 「5p 已領取!」."""
+        width, height = self._dims(snapshot)
+        for line in snapshot.ocr.lines:
+            if RECEIVED_SHEET.search(normalize_loose(line.text)):
+                y = line.bounds.center[1] + int(height * 0.066)
+                return OcrLine("完成", Bounds(width // 2 - 150, y - 40, width // 2 + 150, y + 40))
+        return None
 
     def _open_tab_step(self, tab: str) -> bool:
         if tab != "首頁" and tab in self.HOME_REVEAL:

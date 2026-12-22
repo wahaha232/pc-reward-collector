@@ -1180,12 +1180,16 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
         result.skipped_reason = message
         return True
 
+    def _done_fallback(self, snapshot: Snapshot):
+        """Where 「完成」 is when OCR did not read it (app-specific); None = unknown."""
+        return None
+
     def _close_done_sheet(self) -> bool:
         """Tap "完成" of a sheet (never "2倍點數"); returns whether it was a received sheet."""
         if not self.done_terms:
             return False
         snapshot = self.capture("done_check")
-        line = find_exact(snapshot.ocr.lines, self.done_terms)
+        line = find_exact(snapshot.ocr.lines, self.done_terms) or self._done_fallback(snapshot)
         if line is None:
             return False
         if not self._valid_tap_bounds(line.bounds, max_area_ratio=0.2, size=self._dims(snapshot)):
