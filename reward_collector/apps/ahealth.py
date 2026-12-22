@@ -43,8 +43,9 @@ class AHealthApp(BaseApp):
         "簽到",
         "每日簽到",
         "獲得更多積分",
+        "獲得更多點數",  # renamed 12-21 (phone guard 1.2.94); home/walk/sleep have one
     )
-    ad_button_words = ("廣告", "影片", "watch", "video", "獲得更多積分")
+    ad_button_words = ("廣告", "影片", "watch", "video", "獲得更多積分", "獲得更多點數")
     avoid_terms = (
         "已領取",
         "已完成",
@@ -112,6 +113,9 @@ class AHealthApp(BaseApp):
     REVEAL_BOTTOM = 0.55  # strip title: its cards must clear the tab bar
     REVEAL_CARD_BOTTOM = 0.7  # 步行/睡眠 card titles are tapped directly
     REVEAL_STEPS = 8
+    # Windows OCR misses the bold 「睡眠」 card title next to the moon icon
+    # (run_20261222_112508); the card's 「睡眠時間」 line is read and tappable.
+    CARD_HINTS = {"睡眠": "睡眠時間"}
     # The strip's cards sit about 0.05-0.18 h under its title (12-18 screens).
     STRIP_SWIPE_BELOW = 0.10
 
@@ -137,6 +141,7 @@ class AHealthApp(BaseApp):
 
     def _reveal_home_text(self, term: str, exact: bool) -> bool:
         """Step the home page slowly until ``term`` sits in the upper half."""
+        passed = False  # saw 「更多健康習慣」: keep going up, never back down
         for step in range(self.REVEAL_STEPS):
             snapshot = self.capture(f"reveal_{term}_{step}")
             if snapshot.foreground.package and snapshot.foreground.package != self.package:
@@ -145,7 +150,11 @@ class AHealthApp(BaseApp):
                 return False
             width, height = self._dims(snapshot)
             line = self._home_line(snapshot, term, exact)
+            if line is None and term in self.CARD_HINTS:
+                line = self._home_line(snapshot, self.CARD_HINTS[term], exact=True)
             stop = self._home_line(snapshot, self.HOME_STOP_TITLE, exact=False)
+            if stop is not None:
+                passed = True
             bottom = self.REVEAL_CARD_BOTTOM if exact else self.REVEAL_BOTTOM
             target_y = height * (self.REVEAL_TOP + bottom) / 2
             if line is not None:
@@ -154,7 +163,7 @@ class AHealthApp(BaseApp):
                     self.logger.event("home_revealed", app=self.key, term=term, y=cy, steps=step)
                     return True
                 delta = cy - target_y
-            elif stop is not None:
+            elif passed:
                 # Past the wanted title: go back up.
                 delta = -height * 0.35
             else:

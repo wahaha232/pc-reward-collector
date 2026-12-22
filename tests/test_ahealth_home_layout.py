@@ -67,6 +67,41 @@ class HomeRevealTest(unittest.TestCase):
         self.assertTrue(all(s[1] < s[3] for s in self.swipes))
 
 
+class SleepCard1222Test(HomeRevealTest):
+    """run_20261222_112508: OCR missed the bold 「睡眠」 title, then the reveal
+    bounced between 餐食 and 更多健康習慣 and the sleep page was skipped."""
+
+    SLEEP = "app_ahealth_home_sleep_1222"
+    DIET = "app_ahealth_home_diet_1222"
+    HABITS22 = "app_ahealth_home_habits_1222"
+
+    def test_sleep_card_found_by_sleep_time_line(self):
+        self.assertTrue(self.run_reveal([self.SLEEP], "睡眠", exact=True))
+        self.assertEqual(self.swipes, [])
+
+    def test_sleep_time_line_is_the_tap_target(self):
+        target = fixture_snapshot(self.SLEEP, AHealthApp).find(["睡眠"], prefer_nodes=False)
+        self.assertIsNotNone(target)
+        self.assertTrue(1250 < target.center[1] < 1420, target.center)
+
+    def test_after_exercise_list_keeps_scrolling_up(self):
+        self.run_reveal([self.HABITS22, self.DIET, self.DIET, self.SLEEP], "睡眠", exact=True)
+        self.assertGreaterEqual(len(self.swipes), 2)
+        self.assertTrue(all(s[1] < s[3] for s in self.swipes), self.swipes)  # never back down
+
+    def test_home_more_points_is_a_reward(self):
+        from dataclasses import replace
+
+        app = make_app(AHealthApp)
+        snapshot = fixture_snapshot("app_ahealth_home_morepoints_1222", AHealthApp)
+        # The strip's 「領取」 comes first; once it is claimed the ad button is next.
+        lines = [l for l in snapshot.ocr.lines if l.text.replace(" ", "") not in ("領取", "0領取", "○領取")]
+        snapshot = replace(snapshot, ocr=replace(snapshot.ocr, lines=lines))
+        target = app._pick_reward(snapshot, {})
+        self.assertIsNotNone(target)
+        self.assertIn("獲得更多點數", target.text.replace(" ", ""))
+
+
 class StripSwipeTest(unittest.TestCase):
     def test_swipe_lands_on_cards_under_title(self):
         app = make_app(AHealthApp)

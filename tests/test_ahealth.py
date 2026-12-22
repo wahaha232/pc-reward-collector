@@ -47,6 +47,10 @@ class CandidateTest(unittest.TestCase):
     def test_more_points_is_candidate(self):
         self.assertIsNotNone(self.pick("獲得更多積分"))
 
+    def test_renamed_more_points_is_candidate(self):
+        # 12-21 rename; PC skipped it on 首頁/步行/睡眠 (run_20261222_112508).
+        self.assertIsNotNone(self.pick("獲得更多點數"))
+
     def test_short_video_is_not(self):
         self.assertIsNone(self.pick("觀看 1 部健康短影音並領取點數"))
 
