@@ -40,6 +40,13 @@ from reward_collector.touch_monitor import TouchMonitor, find_touch_device
 from reward_collector.ui import Bounds, UiTree, best_terms_match
 
 
+def setUpModule():
+    # Never send real mDNS queries from these fakes.
+    patcher = mock.patch("reward_collector.reconnect.query_mdns", return_value=[])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def _proc(code: int = 0, out: bytes = b"", err: bytes = b"") -> subprocess.CompletedProcess[bytes]:
     return subprocess.CompletedProcess(args=[], returncode=code, stdout=out, stderr=err)
 

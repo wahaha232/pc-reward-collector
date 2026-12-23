@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from .mdns import query_mdns
 from .paths import app_root, resource_root
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -111,6 +112,9 @@ def parse_devices(output: str) -> list[DeviceInfo]:
 
 
 class Adb:
+    # Where wireless addresses that worked are remembered (None = off).
+    known_path: Path | None = None
+
     # Called (with this Adb) when a command failed because the phone is gone.
     # It must block until the phone is back (or raise, e.g. RunStopped); the
     # command is then retried. None = old behaviour: the error propagates.
@@ -121,8 +125,6 @@ class Adb:
         self.path = path or find_adb()
         self.serial = serial
         self.reconnect_handler = None
-        # Where wireless addresses that worked are remembered (None = off).
-        self.known_path: Path | None = None
 
     def _cmd(self, args: Sequence[str]) -> list[str]:
         cmd = [self.path]
@@ -205,7 +207,14 @@ class Adb:
 
     def mdns_services(self) -> list[str]:
         proc = self.run(["mdns", "services"], timeout=10)
-        return parse_mdns_services(_decode(proc.stdout))
+        return parse_mdns_services(_decode(proc.stdout)) or query_mdns(self.known_ips())
+
+    def known_ips(self) -> list[str]:
+        """IPs of the current and remembered wireless addresses (the port may have changed)."""
+        endpoints = load_known_endpoints(self.known_path) if self.known_path else []
+        if _ENDPOINT_RE.match(self.serial or ""):
+            endpoints.insert(0, self.serial)
+        return list(dict.fromkeys(endpoint.split(":")[0] for endpoint in endpoints))
 
     def connect(self, target: str, timeout: float = 20) -> str:
         proc = self.run(["connect", target], timeout=timeout)

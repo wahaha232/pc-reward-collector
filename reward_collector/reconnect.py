@@ -9,6 +9,7 @@ from typing import Callable
 
 from .adb import Adb, AdbError, parse_devices, parse_mdns_services, _decode
 from .control import Control
+from .mdns import query_mdns
 from .runlog import RunLog
 
 RETRY_SECONDS = 3.0
@@ -39,9 +40,9 @@ def find_same_device(adb: Adb, known_model: str = "", hardware_id: str = "") -> 
     if old and ":" in old and "_adb-tls" not in old:
         adb.raw(["connect", old], timeout=CONNECT_TIMEOUT)
     proc = adb.raw(["mdns", "services"], timeout=8)
-    if proc is not None:
-        for target in parse_mdns_services(_decode(proc.stdout)):
-            adb.raw(["connect", target], timeout=CONNECT_TIMEOUT)
+    targets = parse_mdns_services(_decode(proc.stdout)) if proc is not None else []
+    for target in targets or query_mdns(adb.known_ips()):
+        adb.raw(["connect", target], timeout=CONNECT_TIMEOUT)
     proc = adb.raw(["devices", "-l"], timeout=8)
     if proc is None:
         return None

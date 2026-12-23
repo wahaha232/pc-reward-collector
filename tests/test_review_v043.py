@@ -23,6 +23,13 @@ TARGET = "jp.paddleinc.walk"
 HW = "797XJBXSTEST0001"
 
 
+def setUpModule():
+    # Never send real mDNS queries from these fakes.
+    patcher = patch("reward_collector.reconnect.query_mdns", return_value=[])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def proc(code=0, out=b""):
     return subprocess.CompletedProcess(args=[], returncode=code, stdout=out, stderr=b"")
 

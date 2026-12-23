@@ -15,6 +15,13 @@ from reward_collector.control import Control, RunStopped
 from reward_collector.reconnect import find_same_device, make_reconnect_handler
 
 
+def setUpModule():
+    # Never send real mDNS queries from these fakes.
+    patcher = patch("reward_collector.reconnect.query_mdns", return_value=[])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def proc(code=0, out=b"", err=b""):
     return subprocess.CompletedProcess(args=[], returncode=code, stdout=out, stderr=err)
 
