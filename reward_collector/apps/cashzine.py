@@ -535,8 +535,21 @@ class CashzineApp(BaseApp):
             return
         if self._cz_open_offer("cz_read") is None:
             return
-        found = self._cz_scroll_find("cz_read_find", 6, rules.read_now_button)
+
+        def finder(snapshot):
+            # The extra card keeps its "Read now" after the day's reading is done
+            # (phone 2026-12-23 16:45: read on for 7 minutes, 0 coins).
+            if rules.offer_tasks_complete(snapshot, "reading"):
+                return "complete"
+            return rules.read_now_button(snapshot)
+
+        found = self._cz_scroll_find("cz_read_find", 6, finder)
         if found is None:
+            return
+        if found[1] == "complete":
+            self.logger.event("cz_reading_tasks_complete", app=self.key)
+            self.logger.console(f"[{self.name}] CASHZINE：今天的閱讀獎勵已達上限，跳過")
+            state.mark_done("reading")
             return
         if not self._cz_tap(found[1], "cz_read_now"):
             return

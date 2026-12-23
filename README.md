@@ -22,6 +22,10 @@ CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣�
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
 
+## 0.4.15 更新（2026-12-23）
+
+- CASHZINE：Offer 頁顯示閱讀「Today's tasks are complete」時當天不再進去看小說（原本會去按額外獎勵卡的 Read now，白讀到逾時）；已達標未領的階梯仍會領取。
+
 ## 0.4.14 更新（2026-12-23）
 
 - 修正 CASHZINE 漏收：OCR 把英文字母 o 讀成 0（Spin t0 win）找不到幸運抽獎；「Watch videos + 60 coins」前面的圖示被讀成字母，沒有按每小時 +60。

@@ -53,6 +53,34 @@ class MisreadingTest(unittest.TestCase):
         self.assertIsNone(rules.watch_videos_button(page))
 
 
+class ReadingCompleteTest(unittest.TestCase):
+    def _run(self, *extra):
+        app = CashzineApp.__new__(CashzineApp)
+        app.adb, app.logger, app._state = MagicMock(), MagicMock(), MagicMock()
+        app.width, app.height = 1220, 2712
+        app._state.reading_today.return_value = 0
+        app._state.done_today.return_value = False
+        app._cz_open_offer = lambda label: object()
+        app._cz_tap = MagicMock(return_value=False)
+        page = snap([
+            ("Earned by Reading", 90, 568, 400), *extra,
+            ("Earn extra rewards by reading", 90, 1284, 600), ("Read now", 893, 1594, 177),
+        ])
+        app.capture = lambda label: page
+        app._step_reading()
+        return app
+
+    def test_done_for_today_is_not_opened(self):
+        app = self._run(("T0day's tasks are complete. Come and continue", 90, 786, 900))
+        app._cz_tap.assert_not_called()
+        app._state.mark_done.assert_called_once_with("reading")
+
+    def test_unfinished_reading_is_opened(self):
+        app = self._run()
+        self.assertEqual(app._cz_tap.call_args.args[1], "cz_read_now")
+        app._state.mark_done.assert_not_called()
+
+
 class ScrollTest(unittest.TestCase):
     def _find(self, screens):
         app = CashzineApp.__new__(CashzineApp)
