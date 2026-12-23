@@ -1118,12 +1118,17 @@ class CashzineApp(BaseApp):
         return snapshot
 
     def _cz_scroll_find(self, label: str, pages: int, finder, quiet: bool = False):
+        seen, still = None, 0
         for page in range(pages + 1):
             snapshot = self.capture(f"{label}_p{page}")
             found = finder(snapshot)
             if found:
                 return snapshot, found
-            if page == pages:
+            # Two swipes that moved nothing: the bottom (one may be a dropped swipe).
+            lines = [line.text for line in snapshot.ocr.lines if line.bounds.y1 > snapshot.ocr.height * 0.05]
+            still = still + 1 if lines and lines == seen else 0
+            seen = lines
+            if page == pages or still >= 2:
                 break
             w, h = self._dims(snapshot)
             x = int(w * random.uniform(0.55, 0.75))

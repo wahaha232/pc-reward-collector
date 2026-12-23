@@ -302,7 +302,8 @@ def watch_videos_button(snapshot) -> Target | None:
     _, h = _dims(snapshot)
     for line in _lines(snapshot):
         value = loose(line.text)
-        if value.startswith("watchvideos") and re.search(r"\d", value) and h * 0.2 <= line.center[1] <= h * 0.85:
+        # The button's AD icon can be read as letters: "OaWatch videos + 60 coins".
+        if re.match(r".{0,3}watchvideos\d", value) and h * 0.2 <= line.center[1] <= h * 0.85:
             return _target(line, "watch_videos")
     return None
 

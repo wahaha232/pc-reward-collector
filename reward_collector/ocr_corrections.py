@@ -13,6 +13,15 @@ from .paths import resource_root
 
 _CACHE: list[tuple[str, str]] | None = None
 
+# English words the Chinese Windows OCR reads with a zero: "t0", "T0day", "C0de", "0f".
+# A token with any other digit (amounts, "10p", "100x") is left alone.
+_ZERO_WORD = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]+0+[A-Za-z]*|0f)(?![A-Za-z0-9])")
+
+
+def zero_to_o(text: str) -> str:
+    """"Spin t0 win lucky draw" -> "Spin to win lucky draw" (run_20261223_152125: draw never found)."""
+    return _ZERO_WORD.sub(lambda match: match.group(0).replace("0", "o"), text or "")
+
 
 def parse(text: str) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []

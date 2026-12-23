@@ -120,14 +120,12 @@ def latest_screenshot() -> Path | None:
 
 def correct_ocr(ocr: OcrResult, pairs: list[tuple[str, str]]) -> OcrResult:
     """OCR result with the correction table applied to every line and word."""
-    if not pairs:
-        return ocr
     changed = False
     lines = []
     for line in ocr.lines:
-        text = ocr_corrections.apply(line.text, pairs)
+        text = ocr_corrections.apply(ocr_corrections.zero_to_o(line.text), pairs)
         words = tuple(
-            OcrWord(text=ocr_corrections.apply(word.text, pairs), bounds=word.bounds) for word in line.words
+            OcrWord(text=ocr_corrections.apply(ocr_corrections.zero_to_o(word.text), pairs), bounds=word.bounds) for word in line.words
         )
         if text != line.text or any(a.text != b.text for a, b in zip(words, line.words)):
             changed = True

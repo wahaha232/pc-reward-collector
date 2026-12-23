@@ -166,6 +166,15 @@ class GatedAdb:
             return True
         return False
 
+    def swipe_repeat(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int, times: int) -> bool:
+        if self._stale_after_touch(TAP, {"x": x1, "y": y1}):
+            return False
+        if self._allowed(TAP, {"x": x1, "y": y1}):
+            self._adb.swipe_repeat(x1, y1, x2, y2, duration_ms, times)
+            self.last_action_at = time.monotonic()
+            return True
+        return False
+
     def keyevent(self, key: str) -> None:
         if key == "BACK" and self._stale_after_touch(BACK, {}):
             return

@@ -436,8 +436,8 @@ class Adb:
 
     def collapse_statusbar(self) -> None:
         try:
+            # No wait needed: capture() reads the foreground (0.3 s+) before the screenshot.
             self.shell("cmd", "statusbar", "collapse", timeout=5)
-            time.sleep(0.3)
         except AdbError:
             pass
 
@@ -446,6 +446,11 @@ class Adb:
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
         self.shell("input", "swipe", str(int(x1)), str(int(y1)), str(int(x2)), str(int(y2)), str(int(duration_ms)))
+
+    def swipe_repeat(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int, times: int) -> None:
+        """The same swipe `times` times in one adb call (each call costs a Wi-Fi round trip)."""
+        one = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
+        self.shell("; sleep 0.35; ".join([one] * times))
 
     def keyevent(self, key: str) -> None:
         self.shell("input", "keyevent", key)

@@ -278,7 +278,8 @@ class TabNavMixin:
     def _scroll_to_top(self) -> None:
         width, height = self.width, self.height
         x = int(width * 0.7)
-        for _ in range(6):
-            self.adb.swipe(x, int(height * 0.3), x, int(height * 0.8), 300)
+        # 6 swipes, with the foreground checked before each 3 (one check per swipe took 20 s+).
+        for _ in range(2):
+            self.adb.swipe_repeat(x, int(height * 0.3), x, int(height * 0.8), 300, 3)
             time.sleep(0.35)
         time.sleep(0.8)
