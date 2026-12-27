@@ -84,7 +84,11 @@ class CaptureOrderTest(unittest.TestCase):
         app.adb = MagicMock()
         app.out_dir = Path("unused")
         labels: list[str] = []
-        with patch("reward_collector.apps.base.capture", side_effect=lambda adb, out, label, *a, **k: labels.append(label)):
+        shot = SimpleNamespace(foreground=Foreground(SOURCE, "Main"))
+        with patch(
+            "reward_collector.apps.base.capture",
+            side_effect=lambda adb, out, label, *a, **k: labels.append(label) or shot,
+        ):
             app.capture("ad_00")
             app.capture("ad_00")
             app.capture("popup_0")

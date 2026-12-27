@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 from .ad_rules import is_remote_ad_surface
+from .redirect import is_dual_app_chooser
 
 ALLOW = "allow"
 DENY = "deny"
@@ -156,6 +157,14 @@ class GatedAdb:
             self.last_action_at = time.monotonic()
             return True
         return False
+
+    def cancel_dual_app_chooser(self, x: int, y: int) -> bool:
+        """Tap 取消 of the 雙開 sheet: the one tap allowed outside the target app."""
+        if self._stale_after_touch(TAP, {"x": x, "y": y}) or not is_dual_app_chooser(*self._foreground()):
+            return False
+        self._adb.tap(x, y)
+        self.last_action_at = time.monotonic()
+        return True
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> bool:
         if self._stale_after_touch(TAP, {"x": x1, "y": y1}):

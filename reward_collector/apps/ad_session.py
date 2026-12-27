@@ -8,6 +8,8 @@ from pathlib import Path
 
 from ..adb import AdbError
 from ..ad_rules import (
+    BLANK_AD_SECONDS,
+    BLANK_MAX_LINES,
     MAX_KEEP_WATCH_TAPS,
     MAX_PLAY_ENDCARD_TAPS,
     MAX_PLAY_SHEET_DISMISSALS,
@@ -27,6 +29,7 @@ from ..ad_rules import (
     image_moved,
     in_remote_control_band,
     is_ad_survey,
+    is_blank,
     is_mintegral_placeholder,
     is_play_store_endcard,
     is_remote_ad_surface,
@@ -49,6 +52,11 @@ class AdSegmentState:
 
     start: float
     tried_x: set[tuple[int, int]] = field(default_factory=set)
+    # An X that opened a store / shop gets one more press (InMobi: 5 of 5 ads
+    # closed on the second one, 2026-12-26); after that it stays in tried_x.
+    redirected_x: set[tuple[int, int]] = field(default_factory=set)
+    last_x: tuple[int, int] | None = None
+    blank_since: float | None = None
     tried_skip: set[tuple[int, int]] = field(default_factory=set)
     corner_skips: int = 0
     install_backs: int = 0
@@ -165,6 +173,8 @@ class AdSessionMixin:
                 seg.last_progress += paused_delta
                 if seg.play_endcard_since is not None:
                     seg.play_endcard_since += paused_delta
+                if seg.blank_since is not None:
+                    seg.blank_since += paused_delta
             now = time.monotonic()
             if now >= deadline:
                 if not ad_seen or back_presses >= self.max_back_presses:
@@ -226,6 +236,10 @@ class AdSessionMixin:
                         activity=foreground.activity,
                         kind=kind,
                     )
+                    if seg.last_x is not None and seg.last_x not in seg.redirected_x:
+                        seg.redirected_x.add(seg.last_x)
+                        seg.tried_x.discard(seg.last_x)
+                    seg.last_x = None
                     self._authorize_back(foreground.package)
                     self.adb.keyevent("BACK")
                     time.sleep(1.5)
@@ -355,16 +369,19 @@ class AdSessionMixin:
                     if not self._tap_checked(target.center, target.text, "close_ad_x"):
                         continue
                     seg.tried_x.add(target.center)
+                    seg.last_x = target.center
                     time.sleep(1.5)
                     check = self.capture(f"ad_x_check_{index:02d}")
                     if (
                         check.foreground.package == self.package
                         and not self._looks_like_ad(check)
-                        and not self._find_close_targets(check)
+                        and (self._has_app_chrome(check) or not self._find_close_targets(check))
                         and find_keep_watching(check) is None
                     ):
                         closed = True
                         break
+                    if check.foreground.package != self.package:
+                        break  # the X opened something: look again before pressing more
                 if closed:
                     break
 
@@ -506,6 +523,19 @@ class AdSessionMixin:
             moving = elapsed < MOTION_PROGRESS_MAX and image_moved(seg.last_signature, signature)
             if signature is not None:
                 seg.last_signature = signature
+            if (
+                ad_seen
+                and is_blank(signature)
+                and len(snapshot.ocr.lines) <= BLANK_MAX_LINES
+                and not self._has_ad_countdown(snapshot)
+            ):
+                if seg.blank_since is None:
+                    seg.blank_since = time.monotonic()
+                elif time.monotonic() - seg.blank_since >= BLANK_AD_SECONDS:
+                    stuck_reason = f"black screen for {BLANK_AD_SECONDS:g} s"
+                    break
+            else:
+                seg.blank_since = None
             screen_text = normalize_loose(snapshot.text)
             if screen_text != seg.last_screen or self._has_ad_countdown(snapshot) or moving:
                 seg.last_progress = time.monotonic()

@@ -179,6 +179,18 @@ def screen_signature(image_path) -> tuple[int, ...] | None:
         return None
 
 
+# A black ad with nothing to press (Fyber, or Moloco with only its download bar):
+# 8 of the 9 stuck ads of 2026-12-26 were like this, 60-150 s lost each. A
+# loading video goes black for a few seconds only (phone AdStuck.isBlank).
+BLANK_AD_SECONDS = 25.0
+BLANK_MAX_LINES = 6
+
+
+def is_blank(signature: tuple[int, ...] | None) -> bool:
+    """At least 90% of the screen is black."""
+    return bool(signature) and sum(1 for v in signature if v < 24) * 10 >= len(signature) * 9
+
+
 def image_moved(previous: tuple[int, ...] | None, current: tuple[int, ...] | None) -> bool:
     """A fair part of the screen changed (a playing video); a blinking cursor is not enough."""
     if previous is None or current is None or len(previous) != len(current):

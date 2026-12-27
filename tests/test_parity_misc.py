@@ -102,7 +102,8 @@ class RunTimeoutTest(unittest.TestCase):
 
         app = make_slow(clock)
         captured = []
-        with mock.patch("reward_collector.apps.base.capture", lambda *a, **k: captured.append(1)), \
+        shot = SimpleNamespace(foreground=SimpleNamespace(package="com.slow", activity="Main"))
+        with mock.patch("reward_collector.apps.base.capture", lambda *a, **k: captured.append(1) or shot), \
                 mock.patch("reward_collector.apps.base.time.monotonic", monotonic):
             app.adb = SimpleNamespace(collapse_statusbar=lambda: None)
             app.out_dir = Path(".")

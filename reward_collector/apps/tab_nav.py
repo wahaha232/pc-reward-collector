@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from ..adb import AdbError
 from ..claim_rules import is_claim_question
+from ..redirect import is_dual_app_chooser
 from ..screen import Snapshot, Target
 from ..ui import normalize_loose
 
@@ -158,7 +159,9 @@ class TabNavMixin:
                 self.logger.event("tab_watch_error", app=self.key, tab=tab, error=str(exc))
                 return True
             package = foreground.package
-            if package and package != self.package and package != "com.android.systemui":
+            # The 雙開 sheet is cancelled by the next capture().
+            chooser = is_dual_app_chooser(package, foreground.activity)
+            if package and package != self.package and package != "com.android.systemui" and not chooser:
                 seconds = round(time.monotonic() - start, 1)
                 self.logger.event(
                     "tab_left_app",

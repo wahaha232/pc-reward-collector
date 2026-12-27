@@ -1015,7 +1015,9 @@ class CashzineApp(BaseApp):
                 return True
             if attempt == 0:
                 time.sleep(1.5)  # the dialog's 1 s countdown
-            ok = rules.ok_button(snapshot)
+            # One press: the OK can belong to a dialog under this one (phone
+            # 2026-12-26: pressed 14 times in a row for nothing).
+            ok = rules.ok_button(snapshot) if attempt == 0 else None
             if ok is not None:
                 self._cz_tap(ok, "cz_award_ok")
             else:

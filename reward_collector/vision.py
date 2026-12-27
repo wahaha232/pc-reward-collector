@@ -31,7 +31,9 @@ CORNER_TEMPLATES = {
 }
 # Mintegral's thin > / X sit level with the status bar (y ~ 88), above the
 # top-right box: search that box from y = 0 for these (phone 1.2.64).
-CORNER_FROM_SCREEN_TOP = frozenset({"chevron_circle.png", "thin_chevron.png", "thin_close.png"})
+CORNER_FROM_SCREEN_TOP = frozenset({"next_circle.png", "chevron_circle.png", "thin_chevron.png", "thin_close.png"})
+# AppLovin's ▶| can sit top-left (83, 196) (phone 1.2.101).
+NEXT_ALSO_LEFT = frozenset({"skip_bar.png"})
 CORNER_TEMPLATE_BASE_WIDTH = 1220
 CORNER_THRESHOLD = 0.78
 
@@ -167,7 +169,7 @@ def find_corner_buttons(image_path: Path, threshold: float = CORNER_THRESHOLD) -
             th, tw = template.shape[:2]
             for region_index, (x1, y1, x2, y2) in enumerate(corner_regions(width, height)):
                 # X buttons may be top-left; >> skip arrows sit top-right.
-                if kind == "next" and region_index == 1:
+                if kind == "next" and region_index == 1 and name not in NEXT_ALSO_LEFT:
                     continue
                 y_start = 0 if (region_index == 0 and name in CORNER_FROM_SCREEN_TOP) else y1
                 roi = image[y_start:y2, x1:x2]

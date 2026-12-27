@@ -34,6 +34,7 @@ from ..redirect import (
     KNOWN_LAUNCHERS,
     STORE_OR_BROWSER,
     classify_destination,
+    is_dual_app_chooser,
     is_launcher_package,
     is_system_overlay,
     is_unsafe_reward_text,
@@ -396,7 +397,20 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
         shots = getattr(self, "_ad_shots", None)
         if shots is not None:
             shots.append(snapshot.image)
+        if label.count("_dual") < 3 and self._cancel_dual_app_chooser(snapshot):
+            return self.capture(f"{label}_dual")
         return snapshot
+
+    def _cancel_dual_app_chooser(self, snapshot: Snapshot) -> bool:
+        """The 雙開 sheet over an ad: press its 取消 and the ad goes on."""
+        if not is_dual_app_chooser(snapshot.foreground.package, snapshot.foreground.activity):
+            return False
+        cancel = find_exact(snapshot.ocr.lines, ("取消",))
+        if cancel is None or not self.adb.cancel_dual_app_chooser(*cancel.center):
+            return False
+        self.logger.event("dual_app_cancel", app=self.key, center=cancel.center)
+        time.sleep(1.0)
+        return True
 
     def ensure_ready(self) -> None:
         for index in range(4):

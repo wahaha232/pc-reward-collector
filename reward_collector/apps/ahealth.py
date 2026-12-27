@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 import time
 
+from .. import plant_rules as plant
+from ..adb import AdbError
 from ..claim_rules import RECEIVED_SHEET
 from ..ocr import OcrLine, OcrResult
 from ..screen import Snapshot
@@ -78,7 +80,7 @@ class AHealthApp(BaseApp):
         "步行": TabScroll(pages=30, horizontal=True, at_y=0.36),
         "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
     }
-    alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告", "新增睡眠")
+    alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告", "新增睡眠", *plant.MARKERS)
     # 「聽聽好話」 survey dialog on the home page (run_20261217_105911): close it
     # with its round ✕, never tap 「參與問卷調查」 (no points, opens a survey).
     x_dialog_terms = ("本次問卷沒有點數", "參與問卷調查", "問卷沒有點數")
@@ -165,6 +167,258 @@ class AHealthApp(BaseApp):
     CARD_HINTS = {"睡眠": "睡眠時間"}
     # The strip's cards sit about 0.05-0.18 h under its title (12-18 screens).
     STRIP_SWIPE_BELOW = 0.10
+
+    # 福利 > 培育植物 (phone guard 1.2.98-1.2.101), after the normal tabs.
+    PLANT_SHEETS = ("明天的獎勵", "簽到", "營養補充品", "收集水", "隨機獎勵")
+    # An ad can end on the plant page, so these are opened again until they say they are done.
+    PLANT_AD_SHEETS = frozenset({"營養補充品", "收集水", "隨機獎勵"})
+    PLANT_SHEET_OPENS = 14
+    PLANT_DRY_ROUNDS = 2
+    PLANT_NO_AD_LIMIT = 2
+    PLANT_WATERING_NO_AD_LIMIT = 4
+    PLANT_REOPENS = 5
+    PLANT_ENTRY_TRIES = 3
+    PLANT_SAME_STEP_LIMIT = 4
+    PLANT_UNKNOWN_FRAMES = 3
+    PLANT_AD_WAIT = 20.0
+    PLANT_WATERING_MAX = 30 * 60.0
+    PLANT_WATER_PER_TAP = 50
+
+    def _collect_tabs(self, result, dry_run, max_rewards) -> None:
+        super()._collect_tabs(result, dry_run, max_rewards)
+        if not result.launched or dry_run or self.ad_trapped:
+            return
+        if result.skipped_reason in self.blocker_screens.values():
+            return
+        self._collect_plant(result)
+
+    def _collect_plant(self, result) -> None:
+        self.logger.console(f"[{self.name}] 福利：培育植物")
+        self.logger.event("plant_start", app=self.key, rewards=result.rewards)
+        if not self._open_plant():
+            self.logger.console(f"[{self.name}] 培育植物打不開，略過")
+            self.logger.event("plant_not_opened", app=self.key)
+            return
+        why = self._run_plant(result)
+        self.logger.console(f"[{self.name}] 培育植物結束（{why}），累計 {result.rewards} 個獎勵")
+        self.logger.event("plant_end", app=self.key, why=why, rewards=result.rewards)
+        for index in range(self.PLANT_REOPENS + 1):
+            if not self._leave_plant_step(self.capture(f"plant_leave_{index}")):
+                break
+
+    def _leave_plant_step(self, snapshot: Snapshot) -> bool:
+        """One Back out of the plant page; False when it is already left."""
+        if plant.exit_dialog(snapshot.ocr):
+            self._plant_restart("exit_dialog")
+            return False
+        if not plant.on_plant(snapshot.ocr):
+            return False
+        self.adb.keyevent("BACK")
+        time.sleep(1.5)
+        return True
+
+    def _plant_restart(self, why: str) -> None:
+        """Start the app afresh: Back does not get out of here."""
+        self.logger.event("plant_restart", app=self.key, why=why)
+        try:
+            self.adb.restart_app(self.package)
+            self.adb.wait_for_package(self.package, timeout=self.launch_wait + 6)
+            time.sleep(self.launch_wait)
+        except AdbError as exc:
+            self.logger.event("clean_restart_error", app=self.key, error=str(exc))
+
+    def _open_plant(self) -> bool:
+        for attempt in range(self.PLANT_ENTRY_TRIES):
+            if attempt:
+                time.sleep(2.0)  # a fresh start is still loading, or shows a dialog
+                self.dismiss_popups()
+            if not self.open_tab("福利"):
+                continue
+            entry = plant.entry(self.capture("plant_entry").ocr)
+            if entry is None or not self._plant_tap(entry, "plant_open"):
+                continue
+            for index in range(6):
+                time.sleep(1.5)
+                if plant.on_plant(self.capture(f"plant_opening_{index}").ocr):
+                    return True
+        self.logger.event("plant_entry_missing", app=self.key)
+        return False
+
+    def _plant_tap(self, line: OcrLine, event: str) -> bool:
+        self.logger.event(event, app=self.key, text=line.text, center=line.center)
+        return self._tap_checked(line.center, line.text, event)
+
+    def _run_plant(self, result) -> str:
+        """培育植物 to the end: yesterday's water, check-in, supplements (they speed
+        growth, so before watering), all water tasks, the wheel, then watering
+        until the water is out. Every sheet that pops up is answered on the way.
+        Returns why it ended."""
+        sheets = list(self.PLANT_SHEETS)
+        opened: dict[str, int] = {}
+        dry: dict[str, int] = {}
+        surprises: set[str] = set()
+        open_sheet: str | None = None
+        base_taken = False
+        watering_since: float | None = None
+        last_water: int | None = None
+        reopens = no_ad = watering_no_ad = same = unknown = 0
+        last_key = ""
+        while True:
+            snapshot = self.capture("plant")
+            ocr = snapshot.ocr
+            if plant.exit_dialog(ocr):
+                # The page is gone from under its sheet, so Back asks to leave the app.
+                self._plant_restart("exit_dialog")
+                unknown = self.PLANT_UNKNOWN_FRAMES
+                continue
+            if not plant.on_plant(ocr):
+                if self._looks_like_ad(snapshot):
+                    if self.handle_ad(assume_ad=True) == "ad_timeout":
+                        self._plant_restart("leftover_ad")
+                    unknown = 0
+                    continue
+                # The turning wheel and page changes show no known word for a moment.
+                unknown += 1
+                if unknown < self.PLANT_UNKNOWN_FRAMES:
+                    time.sleep(1.5)
+                    continue
+                unknown = 0
+                reopens += 1
+                open_sheet, last_key = None, ""
+                if reopens > self.PLANT_REOPENS or not self._open_plant():
+                    return "lost"
+                continue
+            unknown = 0
+            step = plant.next_step(ocr, base_taken)
+            if step is not None and step.target is None and step.kind not in (plant.LEAVE, plant.HOME):
+                step = None  # a known sheet whose button was not read
+            water = plant.water(ocr)
+            text = step.target.text if step is not None and step.target is not None else ""
+            key = f"{step and step.kind} {text} {water} {len(sheets)} {no_ad} {plant.progress(ocr)}"
+            same = same + 1 if key == last_key else 0
+            last_key = key
+            if same >= self.PLANT_SAME_STEP_LIMIT:
+                self.logger.event("plant_stuck", app=self.key, step=key)
+                at_home = step is not None and step.kind == plant.HOME
+                if at_home and reopens < self.PLANT_REOPENS:
+                    # 喝水 stopped answering (phone 2026-12-25): open the page again.
+                    reopens += 1
+                    last_key = ""
+                    self._leave_plant_step(snapshot)
+                    if not self._open_plant():
+                        return "lost"
+                    continue
+                if at_home or same > self.PLANT_SAME_STEP_LIMIT:
+                    return "stuck"
+                if open_sheet in sheets:
+                    sheets.remove(open_sheet)
+                self.adb.keyevent("BACK")
+                time.sleep(1.5)
+                continue
+            if step is None:
+                # Still drawing, or a sheet the rules do not know: the count above leaves it.
+                time.sleep(1.5)
+            elif step.kind == plant.LEAVE:
+                if open_sheet in sheets:
+                    sheets.remove(open_sheet)
+                self.adb.keyevent("BACK")
+                time.sleep(1.2)
+            elif step.kind == plant.PRESS:
+                self._plant_tap(step.target, "plant_press")
+                # The wheel turns for a few seconds before its result.
+                time.sleep(4.0 if "轉動轉盤" in normalize_loose(text) else 1.2)
+            elif step.kind in (plant.CLAIM, plant.CLAIM_BASE):
+                pressed = self._plant_tap(step.target, "plant_claim")
+                base_taken = base_taken or step.kind == plant.CLAIM_BASE
+                time.sleep(1.5)
+                # A press that changed nothing is seen again, not counted twice.
+                if pressed and same == 0:
+                    self._reward_done(result, "plant")
+            elif step.kind in (plant.AD_UNLOCKS, plant.AD_PAYS):
+                watering = watering_since is not None
+                if watering and watering_no_ad >= self.PLANT_WATERING_NO_AD_LIMIT:
+                    # Ads have run out; the watering itself needs none.
+                    self.adb.keyevent("BACK")
+                    time.sleep(1.5)
+                elif self._plant_ad(step.target, step.kind == plant.AD_PAYS, result):
+                    no_ad = watering_no_ad = reopens = 0
+                else:
+                    no_ad += 1
+                    if no_ad < self.PLANT_NO_AD_LIMIT:
+                        continue
+                    # No ads for this sheet now: the next one, or on with the watering.
+                    no_ad = 0
+                    self.logger.event("plant_no_ad", app=self.key, text=text)
+                    watering_no_ad += watering
+                    if open_sheet in sheets:
+                        sheets.remove(open_sheet)
+                        # Ads come and go: once more after the other sheets.
+                        dry[open_sheet] = dry.get(open_sheet, 0) + 1
+                        if dry[open_sheet] < self.PLANT_DRY_ROUNDS:
+                            sheets.append(open_sheet)
+                    self.adb.keyevent("BACK")
+                    time.sleep(1.5)
+            else:  # HOME
+                amount = plant.surprise_amount(ocr)
+                if amount is not None and amount not in surprises:
+                    surprises.add(amount)
+                    open_sheet = None
+                    self._plant_tap(plant.icon(ocr, "驚喜獎勵"), "plant_sheet")
+                    time.sleep(1.8)
+                elif sheets:
+                    open_sheet = sheets[0]
+                    opened[open_sheet] = opened.get(open_sheet, 0) + 1
+                    label = plant.icon(ocr, open_sheet)
+                    if (label is None or open_sheet not in self.PLANT_AD_SHEETS
+                            or opened[open_sheet] >= self.PLANT_SHEET_OPENS):
+                        sheets.remove(open_sheet)
+                    if label is not None:
+                        self._plant_tap(label, "plant_sheet")
+                        time.sleep(1.8)
+                elif water is None:
+                    time.sleep(1.0)  # not read this time: the count above gives up
+                else:
+                    if watering_since is None:
+                        watering_since = time.monotonic()
+                    if water < self.PLANT_WATER_PER_TAP:
+                        return "water_out"
+                    if time.monotonic() - watering_since >= self.PLANT_WATERING_MAX:
+                        return "watering_time"
+                    if water != last_water:
+                        reopens = 0
+                    last_water = water
+                    self.control.set_status(f"{self.name}：植物喝水，剩 {water}g")
+                    drink = plant.icon(ocr, "喝水5次")
+                    if drink is None:
+                        return "no_button"
+                    self._plant_tap(drink, "plant_water")
+                    time.sleep(0.9)
+
+    def _plant_ad(self, target: OcrLine, pays: bool, result) -> bool:
+        """One ad of the plant page. ``pays``: its water comes in by itself. False when no ad came."""
+        if not self._plant_tap(target, "plant_ad"):
+            return False
+        end = time.monotonic() + self.PLANT_AD_WAIT
+        gone = 0
+        while time.monotonic() < end:
+            time.sleep(1.0)
+            snapshot = self.capture("plant_ad_wait")
+            gone = 0 if self._has_app_chrome(snapshot) else gone + 1
+            # The page gone twice in a row is an ad whose activity is not known.
+            if not self._looks_like_ad(snapshot) and gone < 2:
+                continue
+            outcome = self.handle_ad(assume_ad=True)
+            self.logger.event("plant_ad_outcome", app=self.key, outcome=outcome, pays=pays)
+            if outcome == "ad_timeout":
+                # Still on screen: waiting for it again took 2 minutes a round (phone 2026-12-26).
+                self._plant_restart("ad_timeout")
+                return True
+            if outcome in ("ad_closed", "ad_ended"):
+                result.ads_closed += 1
+                if pays:
+                    self._reward_done(result, "plant_ad")
+            return outcome not in ("no_ad", "ad_no_fill")
+        return False
 
     def _pick_reward(self, snapshot: Snapshot, attempts, tab=""):
         extra = pill_lines(snapshot)

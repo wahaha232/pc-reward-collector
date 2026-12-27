@@ -45,6 +45,9 @@ SYSTEM_SURFACES = {
     # HyperOS 音效 floating window (phone 1.2.71): taken for the foreground,
     # every HAHAGO tab switch looked like the user leaving.
     "com.miui.misound",
+    # Its 「請選擇要使用的應用程式」 sheet (Facebook 雙開) is taken for the user's
+    # app otherwise: two runs paused on it (2026-12-26).
+    "com.miui.securitycore",
     "android",
     "com.google.android.permissioncontroller",
     "com.android.permissioncontroller",
@@ -100,6 +103,11 @@ def is_system_overlay(package: str | None) -> bool:
     """Transient system surfaces or IMEs that are neither a user app nor the home launcher."""
     value = (package or "").strip()
     return bool(value) and (value in SYSTEM_SURFACES or value in KNOWN_IMES)
+
+
+def is_dual_app_chooser(package: str | None, activity: str | None) -> bool:
+    """HyperOS asks which of two Facebooks opens the ad; 取消 goes on to the ad (user 12-23)."""
+    return (package or "").strip() == "com.miui.securitycore" and "XSpaceResolve" in (activity or "")
 
 
 def is_launcher_package(package: str | None) -> bool:
