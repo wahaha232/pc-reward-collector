@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -106,6 +108,12 @@ class SwapTest(unittest.TestCase):
         (install / "runtime" / "keep.txt").write_text("log")
         (install / "known_devices.json").write_text("{}")
         (install / "UI.bat").write_text("old launcher")
+        # The app's own adb server is still running after the app exits (2026-12-27).
+        adb = install / "_internal" / "platform-tools" / "adb.exe"
+        adb.parent.mkdir()
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE", adb)
+        server = subprocess.Popen([str(adb), "-n", "90", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        self.addCleanup(server.kill)
         (staging / "_internal").mkdir(parents=True)
         (staging / "_internal" / "new.txt").write_text("new")
         (staging / "RewardCollector.exe").write_text("new exe")
@@ -126,6 +134,26 @@ class SwapTest(unittest.TestCase):
         self.assertFalse((install / "UI.bat").exists())
         self.assertFalse((install / "_update").exists())  # script + work folder removed
         self.assertIn("updated from", (install / "update.log").read_text(encoding="utf-8-sig"))
+
+    def test_locked_file_leaves_the_old_version_complete(self):
+        root = Path(tempfile.mkdtemp())
+        install, staging = root / "app", root / "app" / "_update" / "new"
+        (install / "_internal").mkdir(parents=True)
+        (install / "_internal" / "a.txt").write_text("old")
+        locked = install / "_internal" / "z.txt"
+        locked.write_text("old")
+        (install / "RewardCollector.exe").write_text("old exe")
+        (staging / "_internal").mkdir(parents=True)
+        (staging / "_internal" / "a.txt").write_text("new")
+        (staging / "RewardCollector.exe").write_text("new exe")
+        waiter = subprocess.Popen([sys.executable, "-c", ""])
+        waiter.wait()
+        with locked.open():
+            updater.launch_swap(staging, install, waiter.pid, restart=False).wait(timeout=60)
+        self.assertEqual((install / "_internal" / "a.txt").read_text(), "old")
+        self.assertTrue(locked.is_file())
+        self.assertEqual((install / "RewardCollector.exe").read_text(), "old exe")
+        self.assertIn("update failed", (install / "update.log").read_text(encoding="utf-8-sig"))
 
 
 if __name__ == "__main__":

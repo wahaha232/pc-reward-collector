@@ -129,12 +129,22 @@ SWAP_PS1 = r"""param([int]$WaitPid, [string]$Staging, [string]$Install, [int]$Re
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $Install 'update.log'
 function Log($m) { Add-Content -LiteralPath $log -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $m) -Encoding UTF8 }
+$internal = Join-Path $Install '_internal'
+$old = Join-Path (Split-Path -Parent $Staging) 'old'
+$moved = $false
 try {
     try { Wait-Process -Id $WaitPid -Timeout 120 -ErrorAction Stop } catch [Microsoft.PowerShell.Commands.ProcessCommandException] { }
     Start-Sleep -Milliseconds 500
-    $internal = Join-Path $Install '_internal'
-    for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $internal); $i++) {
-        try { Remove-Item -LiteralPath $internal -Recurse -Force } catch { Start-Sleep -Seconds 1 }
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+    # Moved aside whole, not deleted: a locked file leaves the old version complete.
+    for ($i = 0; -not $moved; $i++) {
+        # The adb server started from our own folder outlives the app and locks
+        # adb.exe: every update failed and was downloaded again (2026-12-27).
+        Get-Process -Name adb -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith("$internal\", 'OrdinalIgnoreCase') } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        try { [IO.Directory]::Move($internal, $old); $moved = $true }  # Move-Item would move half
+        catch { if ($i -ge 9) { throw }; Start-Sleep -Seconds 1 }
     }
     Get-ChildItem -LiteralPath $Staging -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $Install -Recurse -Force
@@ -146,12 +156,23 @@ try {
         }
     }
     Log "updated from $Staging"
+    Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Staging -Recurse -Force -ErrorAction SilentlyContinue
     $work = Split-Path -Parent $PSCommandPath
     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
     if (-not (Get-ChildItem -LiteralPath $work -Force)) { Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue }
 } catch {
-    Log ("update failed: " + $_)
+    $reason = "$_"
+    Log ("update failed: " + $reason)
+    if ($moved) {
+        try {
+            if (Test-Path -LiteralPath $internal) { Remove-Item -LiteralPath $internal -Recurse -Force }
+            [IO.Directory]::Move($old, $internal)
+        } catch { Log ("restore failed: " + $_) }
+    }
+    if ($Restart) {
+        [void](New-Object -ComObject WScript.Shell).Popup("更新沒有完成，仍是原本的版本。`n`n$reason", 0, 'RewardCollector', 48)
+    }
 }
 if ($Restart) { Start-Process -FilePath (Join-Path $Install 'RewardCollector.exe') -WorkingDirectory $Install }
 """
