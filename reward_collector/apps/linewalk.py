@@ -72,7 +72,13 @@ class LineWalkApp(BaseApp):
     info_dialog_terms = ("無法載入廣告", "請稍後再試")
     # "載入中…" is the ad loading overlay; the bottom bar stays visible behind it,
     # which made a loading ad look finished (run_20261110_140123).
-    ad_hard_markers = BaseApp.ad_hard_markers + ("載入中",)
+    # OCR mostly reads it as 「入中…」, but one of its two hint lines was readable on
+    # every overlay frame (run_20261228_172613).
+    loading_markers = ("載入中", "重新啟動應用程式", "廣告載入時間")
+    ad_hard_markers = BaseApp.ad_hard_markers + loading_markers
+    loading_max_wait: float | None = 45.0  # then 取消, same as the phone app
+    # After two failed ads the app is restarted; give the button one more try then.
+    info_dialog_retries = 2
     # "獲得8張票券！ / 關閉" appears after a ticket ad; close it like a reward dialog.
     dialog_terms = BaseApp.dialog_terms + ("張票券", "枚金幣")
     dialog_strong_terms = BaseApp.dialog_strong_terms + ("張票券", "枚金幣")
@@ -220,11 +226,8 @@ class LineWalkApp(BaseApp):
 
     def _after_load_failure(self, label: str) -> None:
         snapshot = self.capture(f"{label}_load_fail")
-        cancel = next((l for l in snapshot.ocr.lines if normalize_loose(l.text) == "取消"), None)
-        if "載入中" in normalize_loose(snapshot.ocr.text) and cancel is not None:
-            self.logger.event("loading_cancel", app=self.key)
-            self.adb.tap(*cancel.center)
-            time.sleep(1.5)
+        if self._is_loading(snapshot):
+            self._cancel_loading(snapshot)
         self._load_failures = getattr(self, "_load_failures", 0) + 1
         restarts = getattr(self, "_restarts", 0)
         if self._load_failures < self.restart_after_failures or restarts >= self.max_restarts:
@@ -243,6 +246,43 @@ class LineWalkApp(BaseApp):
                 self.open_tab(tab)
         except AdbError as exc:
             self.logger.event("app_restart_error", app=self.key, error=str(exc))
+
+    def _is_loading(self, snapshot: Snapshot) -> bool:
+        text = normalize_loose(snapshot.ocr.text)
+        return any(marker in text for marker in self.loading_markers)
+
+    def _cancel_loading(self, snapshot: Snapshot) -> None:
+        cancel = next((l for l in snapshot.ocr.lines if normalize_loose(l.text) == "取消"), None)
+        if cancel is None:
+            return
+        self.logger.event("loading_cancel", app=self.key)
+        self.adb.tap(*cancel.center)
+        time.sleep(1.5)
+
+    def handle_ad(self, assume_ad: bool = False) -> str:
+        """Sit out 「載入中…」 first, so it does not count as watching the ad."""
+        if self.loading_max_wait is not None and not self._wait_loading():
+            return "ad_ended"  # after_reward sees no reward dialog: not counted, tried again
+        return super().handle_ad(assume_ad)
+
+    def _wait_loading(self) -> bool:
+        """False when the overlay was still there after loading_max_wait and was cancelled."""
+        start = time.monotonic()
+        paused = self.control.paused_seconds
+        index = 0
+        while True:
+            self.control.checkpoint()
+            snapshot = self.capture(f"loading_{index:02d}")
+            index += 1
+            if not self._is_loading(snapshot):
+                return True
+            waited = time.monotonic() - start - (self.control.paused_seconds - paused)
+            if waited >= self.loading_max_wait:
+                self.logger.console(f"[{self.name}] 廣告載入 {round(waited)} 秒仍未開始，取消後重試")
+                self.logger.event("loading_timeout", app=self.key, waited=round(waited, 1))
+                self._cancel_loading(snapshot)
+                return False
+            time.sleep(2.0)
 
     choice_ad_start_timeout = 20.0
 
@@ -728,9 +768,36 @@ class LineWalkApp(BaseApp):
             if not self._is_challenge(snapshot):
                 return True
 
+    max_event_popup_closes = 6
+
+    def _close_event_popup(self, snapshot: Snapshot) -> bool:
+        """Close an event popup (「限時幸運獎勵機會!」) with its X; it covers the page at
+        every app start (run_20261228_172613). Its 立即前往報名 is never tapped."""
+        if "不再顯示" not in normalize_loose(snapshot.ocr.text):
+            return False
+        closes = getattr(self, "_event_popup_closes", 0)
+        if closes >= self.max_event_popup_closes:
+            return False
+        from ..vision import find_x_close
+
+        width, height = self._dims(snapshot)
+        region = (int(width * 0.6), int(height * 0.16), width, int(height * 0.26))
+        # 0.8: the X scores 0.87, letters of the title up to 0.71.
+        hits = find_x_close(snapshot.image, width, height, threshold=0.8, regions=[region])
+        if not hits:
+            self.logger.event("event_popup_no_x", app=self.key)
+            return False
+        self._event_popup_closes = closes + 1
+        center = max(hits, key=lambda hit: hit.score).bounds.center
+        self.logger.console(f"[{self.name}] 關閉活動視窗")
+        self.logger.event("event_popup_closed", app=self.key, center=center)
+        self.adb.tap(*center)
+        time.sleep(1.5)
+        return True
+
     def _clear_overlays(self, snapshot: Snapshot) -> bool:
         """Close sheets left open (e.g. by the user) that hide the tabs. True if one was closed."""
-        if self._handle_challenge(snapshot):
+        if self._handle_challenge(snapshot) or self._close_event_popup(snapshot):
             return True
         reward = self._find_dialog_confirm(snapshot)
         if reward is not None:
@@ -820,7 +887,7 @@ class LineWalkApp(BaseApp):
     # ------------------------------------------------------------ OCR misses
 
     def _recover_main_screen(self, snapshot: Snapshot) -> bool:
-        if self._handle_challenge(snapshot):
+        if self._handle_challenge(snapshot) or self._close_event_popup(snapshot):
             return True
         if super()._recover_main_screen(snapshot):
             return True
@@ -848,6 +915,9 @@ class LineLotteryApp(LineWalkApp):
     name = "LINE 散步趣［抽抽樂］"
     include_in_all = False
     info_dialog_terms = ()  # like the phone's LINE_LOTTERY profile
+    # The draw flow has its own waits for 「載入中…」 (_wait_lottery_result).
+    ad_hard_markers = BaseApp.ad_hard_markers + ("載入中",)
+    loading_max_wait = None
 
     def _collect_tabs(self, result, dry_run: bool, max_rewards: int | None) -> None:
         self._result = result
