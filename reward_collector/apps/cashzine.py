@@ -700,6 +700,7 @@ class CashzineApp(BaseApp):
                     self._cz_claim_panel_tiers("cz_read_tier", track="reading")
                     ad_seconds += time.monotonic() - t0
                 last_progress = time.monotonic()
+                stall_resumed = False
                 if state.done_today("reading") or state.reading_today() >= rules.READING_DAILY_CAP:
                     break
         self.logger.event(
