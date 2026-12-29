@@ -100,6 +100,23 @@ class ReadingTest(unittest.TestCase):
         app._step_reading()
         self.assertEqual(calls, [("cz_read_tier", "reading")])
 
+    def test_dialog_over_the_book_is_handled_then_reading_goes_on(self):
+        more = nodes([("Watch another video to get extra coins", at(600, 1200, 800))])
+        self.assertTrue(cz.more_video_dialog(more))
+        app = self._app([more, nodes([("12s", at(1100, 80))]), None, None, None])
+        handled = []
+        app._cz_more_video = lambda label, screen, depth: handled.append(label)
+        app._step_reading()
+        self.assertEqual(len(handled), 1)
+        self.assertGreaterEqual(len(app.adb.swipes), 1)
+
+    def test_goes_back_to_the_book_through_offer(self):
+        more = nodes([("Watch another video to get extra coins", at(600, 1200, 800))])
+        app = self._app([more] * 100)
+        app._cz_more_video = lambda label, screen, depth: None
+        app._step_reading()
+        self.assertEqual(app.opened, ["cz_read", "cz_read_resume1", "cz_read_resume2", "cz_read_resume3"])
+
     def test_swipes_alternate(self):
         app = self._app([nodes([("12s", at(1100, 80))]), nodes([("13s", at(1100, 80))]), None, None, None])
         app._step_reading()

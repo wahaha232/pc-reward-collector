@@ -74,6 +74,14 @@ class ShortsTest(unittest.TestCase):
         self.assertEqual(app._state.shorts_today(), 30)
         self.assertIn("cz_shorts_lost", names(app))
 
+    def test_offer_page_after_a_claim_goes_back_to_the_player(self):
+        award = snap([("Awarded", at(600, 1000)), ("+30 coins", at(600, 1100))], PLAYER)
+        app = self._app([snap([], PLAYER), award, LISTING, snap([], PLAYER), award, LISTING])
+        app._cz_shorts_play = lambda label: app.plays.append(label) or len(app.plays) in (1, 3)
+        app._step_shorts()
+        self.assertEqual(app.opened[:2], ["cz_shorts", "cz_shorts_resume1"])
+        self.assertEqual(app._result.rewards, 2)
+
     def test_claim_opens_panel(self):
         claim = snap([("Claim", at(600, 1500))], PLAYER)
         panel = snap([("Earn coins daily", at(600, 500, 500))], PLAYER)

@@ -167,6 +167,7 @@ class FlowTest(unittest.TestCase):
             seen = []
             app.handle_ad = lambda assume_ad=False: seen.append(app._ad_timeout_for("x")) or "ad_closed"
             app._result = CollectResult(app="cashzine", package=cz.PACKAGE)
+            app._cz_read_nodes = lambda label: None
             app._cz_ad_reward("extra", snap([]), depth=1, extra=True)
             self.assertEqual(seen, [90.0])
             self.assertEqual(app._ad_timeout_for("x"), 180.0)

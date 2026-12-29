@@ -71,6 +71,9 @@ class RulesTest(unittest.TestCase):
         close = cz.tapjoy_promo_close(promo)
         self.assertEqual(close.center, (600, int(1654 + H * 0.078)))
         self.assertFalse(cz.tapjoy_promo(snap([("Tapjoy", at(600, 900))])))
+        # What Windows OCR really read on 2026-12-29.
+        torn = ["By Complete oy", "Game Tasks", "You get ca", "0 in 1 step", "CASH-OUT", "CLICKTO C E"]
+        self.assertTrue(cz.tapjoy_promo(snap([(t, at(600, 900 + i * 60, 400)) for i, t in enumerate(torn)])))
 
     def test_own_screen_over_stale_ad_activity(self):
         wheel = snap([("Spinning Wheel", at(600, 300, 400)), ("Remaining Chances: 3", at(600, 1200, 400))], foreground=AD)

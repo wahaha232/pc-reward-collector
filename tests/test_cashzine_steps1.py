@@ -123,6 +123,30 @@ class LuckyTest(unittest.TestCase):
         self.assertEqual(app.adb.taps.count((600, 1500)), 1)  # Try Again
         self.assertEqual(app.adb.taps.count((610, 1640)), 1)  # GO
 
+    def test_double_chance_is_closed_and_the_draws_go_on(self):
+        # Phone 2026-12-28: never closed, counted as nine wins.
+        wheel = snap(WHEEL + [("Remaining Chances: 2", at(600, 900, 500)), ("GO", at(610, 1640))])
+        double = snap(WHEEL + [
+            ("Congratulations, you have 1 chances to double", at(600, 1100, 800)),
+            ("the prize wheel reward", at(600, 1160, 500)),
+            ("Double Now", at(600, 1700, 300)),
+        ])
+        left = snap(WHEEL + [("Remaining Chances: 1", at(600, 900, 500)), ("GO", at(610, 1640))])
+        won = snap(WHEEL + [("Congratulations", at(600, 1100)), ("+25 coins", at(600, 1200)), ("Collect", at(600, 1700))])
+        after = snap(WHEEL + [("Remaining Chances: 0", at(600, 900, 500))])
+        app = self._app(wheel, [double, left, won, after])
+        app._step_lucky()
+        self.assertEqual(app._result.rewards, 1)
+        self.assertEqual(app.adb.taps.count((610, 1640)), 2)
+        self.assertIn((1061, 889), app.adb.taps)
+        self.assertNotIn((600, 1700), app.adb.taps[:2])
+
+    def test_between_sessions(self):
+        app = self._app(snap(WHEEL + [("For Next Session Starts: 00:04:14", at(600, 900, 700))]), [snap([])])
+        app._step_lucky()
+        self.assertEqual(app.adb.taps, [])
+        self.assertIn("cz_lucky_between_sessions", names(app))
+
     def test_no_chances(self):
         wheel = snap(WHEEL + [("Remaining Chances: 0", at(600, 900, 500)), ("GO", at(610, 1640))])
         app = self._app(wheel, [wheel])

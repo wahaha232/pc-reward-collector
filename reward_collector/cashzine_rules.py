@@ -173,12 +173,18 @@ _TAPJOY_PROMO_MARKERS = (
 )
 
 
+_TAPJOY_PROMO_PARTS = ("bycomplete", "gametasks", "cashout", "in1step", "clickto")
+
+
 def tapjoy_promo(snapshot) -> bool:
     foreground = snapshot.foreground
     if foreground is not None and foreground.package and foreground.package != PACKAGE:
         return False
     text = _full(snapshot)
-    return any(loose(marker) in text for marker in _TAPJOY_PROMO_MARKERS)
+    if any(loose(marker) in text for marker in _TAPJOY_PROMO_MARKERS):
+        return True
+    # Windows OCR never read a whole marker (run_20261229_081939: 0 of 141 frames).
+    return sum(part in text for part in _TAPJOY_PROMO_PARTS) >= 3
 
 
 def tapjoy_promo_close(snapshot) -> Target | None:
@@ -633,8 +639,27 @@ def go_button_fallback(snapshot) -> Target | None:
     return Target(text="GO", bounds=Bounds(x - 40, y - 40, x + 40, y + 40), score=100, source="go_fallback")
 
 
+def double_chance_close(snapshot) -> Target | None:
+    """The X of "you have 1 chances to double the prize wheel reward / Double Now":
+    a doubling chance was drawn, no coins (phone 2026-12-28: never closed, counted
+    as nine wins). The next prize's own "Win double rewards" uses the chance."""
+    text = _full(snapshot)
+    if "doublenow" not in text and "chancestodouble" not in text:
+        return None
+    w, h = _dims(snapshot)
+    cx, cy = int(w * 0.87), int(h * 0.328)
+    return Target(text="[X]", bounds=Bounds(cx - 30, cy - 30, cx + 30, cy + 30), score=60, source="double_chance")
+
+
+def wheel_between_sessions(snapshot) -> bool:
+    return "fornextsession" in _full(snapshot)
+
+
 def draw_result(snapshot) -> tuple[bool, bool, str, Target | None] | None:
     """(shown, won, text, close) of a lucky-draw result, None when none is shown."""
+    chance = double_chance_close(snapshot)
+    if chance is not None:
+        return True, False, "double chance", chance
     if awarded(snapshot):
         amount = awarded_amount(snapshot)
         return True, True, f"+{amount} coins" if amount is not None else "Awarded", None
