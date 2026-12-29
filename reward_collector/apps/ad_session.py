@@ -296,7 +296,7 @@ class AdSessionMixin:
             if keep is not None and seg.keep_watch_taps < MAX_KEEP_WATCH_TAPS:
                 seg.keep_watch_taps += 1
                 ad_seen = True
-                self.logger.console(f"[{self.name}] 廣告問是否放棄獎勵，按「{keep.text}」繼續觀看")
+                self.logger.console(f"[{self.name}] 廣告跳出詢問視窗，按「{keep.text}」繼續")
                 self.logger.event("ad_keep_watching", app=self.key, center=keep.center, count=seg.keep_watch_taps)
                 self.adb.tap(*keep.center)
                 time.sleep(1.5)

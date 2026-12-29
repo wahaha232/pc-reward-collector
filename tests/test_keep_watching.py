@@ -26,6 +26,17 @@ class FindKeepWatchingTest(unittest.TestCase):
         lines = [("確認關閉？", 400, 1100, 820, 1160), ("繼 續 觀 看", 670, 1400, 970, 1460)]
         self.assertIsNotNone(find_keep_watching(snap(lines, activity=MBRIDGE)))
 
+    def test_pangle_idle_dialog_asks_for_a_new_ad(self):
+        lines = [  # as Windows OCR read it, 2026-12-29
+            ("換 個 新 廣 告", 468, 1272, 753, 1350),
+            ("您 在 這 裡 停 留 有 一 會 兒 啦 , 要 看 看", 237, 1383, 984, 1450),
+            ("新 推 薦 嗎 ?", 480, 1450, 740, 1518),
+            ("保 持 當 前", 516, 1611, 705, 1674),
+            ("看 看 新 的", 516, 1761, 705, 1824),
+        ]
+        self.assertEqual(find_keep_watching(snap(lines, activity=MBRIDGE)).center, (610, 1792))
+        self.assertIsNone(find_keep_watching(snap(lines[-1:], activity=MBRIDGE)))
+
     def test_button_without_prompt_is_ignored(self):
         lines = [("繼續觀看", 670, 1400, 970, 1460)]
         self.assertIsNone(find_keep_watching(snap(lines, activity=MBRIDGE)))

@@ -24,10 +24,19 @@ KEEP_WATCHING_BUTTONS = frozenset(
 )
 MAX_KEEP_WATCH_TAPS = 3
 
+# Pangle's "換個新廣告 / ...要看看新推薦嗎？ 保持當前 / 看看新的" over its own ad:
+# the countdown stands still under it (phone 2026-12-29: 6 of 11 stuck ads).
+SWITCH_AD_PROMPTS = ("換個新廣告", "换个新广告", "要看看新推薦", "要看看新推荐")
+SWITCH_AD_BUTTON = "看看新的"
+
 
 def find_keep_watching(snapshot: Snapshot) -> Target | None:
     """The 继续观看 button of a "close and lose the reward?" prompt, else None."""
     text = normalize_loose(snapshot.text)
+    if any(prompt in text for prompt in SWITCH_AD_PROMPTS):
+        for line in snapshot.ocr.lines:
+            if normalize_loose(line.text) == SWITCH_AD_BUTTON:
+                return Target(text=line.text, bounds=line.bounds, score=100, source="switch_ad")
     if not any(normalize_loose(prompt) in text for prompt in KEEP_WATCHING_PROMPTS):
         return None
     for line in snapshot.ocr.lines:

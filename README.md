@@ -22,6 +22,10 @@ CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣�
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
 
+## 0.5.4 更新（2026-12-29）
+
+- 廣告中途跳出「換個新廣告」視窗時，自動按「看看新的」換下一則，不再停在原廣告直到逾時。
+
 ## 0.5.3 更新（2026-12-29）
 
 - CASHZINE 閱讀、短劇：中途領完獎勵或看完廣告後，如果離開了小說／播放頁，會從 Offer 頁重新進入，繼續做到當天完成（連續 3 次沒有進展才停）。
