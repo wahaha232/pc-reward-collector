@@ -1,6 +1,8 @@
 """Grey done buttons and no-reward repeats (S25)."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +24,12 @@ def button_image(color):
     image = Image.new("RGB", (400, 200), (255, 255, 255))
     ImageDraw.Draw(image).rectangle([BUTTON.x1, BUTTON.y1, BUTTON.x2, BUTTON.y2], fill=color)
     return image
+
+
+class StartupImportTest(unittest.TestCase):
+    def test_window_opens_without_numpy(self):
+        code = "import sys, reward_collector.gui; sys.exit('numpy' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], check=False).returncode, 0)
 
 
 class GreyVerdictTest(unittest.TestCase):

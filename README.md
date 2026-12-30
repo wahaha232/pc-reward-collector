@@ -22,6 +22,10 @@ CMD 選單：`1` 是 CASHZINE、`6` 是 LINE 散步趣、`7` 是 LINE 散步趣�
 > AHEALTH 與 BITWALK 的 package 名稱是從手機的套件/網域驗證資料確認的：
 > `ahealth.app → com.tracerofficial`、`jp.bitwalk → jp.paddleinc.walk`。
 
+## 0.5.5 更新（2026-12-30）
+
+- 開啟視窗時不再預先載入影像運算套件：待命時保留的記憶體從約 270 MB 降到約 27 MB，收取時才載入。
+
 ## 0.5.4 更新（2026-12-29）
 
 - 廣告中途跳出「換個新廣告」視窗時，自動按「看看新的」換下一則，不再停在原廣告直到逾時。

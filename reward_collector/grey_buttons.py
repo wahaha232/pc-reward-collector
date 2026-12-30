@@ -9,11 +9,6 @@ import colorsys
 import statistics
 from dataclasses import dataclass
 
-try:
-    import numpy as np
-except ImportError:  # pragma: no cover - fallback when numpy is absent
-    np = None
-
 from .ui import Bounds, normalize_loose
 
 MAX_SATURATION = 0.15
@@ -50,6 +45,10 @@ def grey_verdict(image, bounds: Bounds, text_boxes=()) -> GreyVerdict | None:
     limit = bounds.area * 0.6
     boxes = [box for box in text_boxes if box.area <= limit]
     cropped = image.crop((x1, y1, x2, y2)).convert("RGB")
+    try:
+        import numpy as np  # here, not at the top: 1.3 s and 240 MB when the window opens
+    except ImportError:  # pragma: no cover - fallback when numpy is absent
+        np = None
     if np is not None:
         arr = np.asarray(cropped, dtype=np.float32)
         sub = arr[0::STEP, 0::STEP, :] / 255.0
