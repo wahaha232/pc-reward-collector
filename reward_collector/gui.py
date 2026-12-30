@@ -23,7 +23,7 @@ from .cli import MAX_REWARD_COUNT, RunOptions, cmd_doctor, cmd_run
 from .control import Control, RunStopped
 from .paths import app_root, runtime_root
 from .screen import latest_screenshot
-from .theme import UI_FONT, apply_theme, palette, set_window_icon
+from .theme import MUTED, UI_FONT, apply_theme, set_window_icon
 
 DEFAULT_APPS = ("bitwalk",)
 LOG_LIMIT_LINES = 3000
@@ -220,8 +220,7 @@ class RewardGui:
         root.minsize(900, 660)
         bold = (UI_FONT, 11, "bold")
         set_window_icon(root)
-        self.theme_mode = apply_theme(root, "light")
-        self.sv = self.theme_mode != "native"
+        apply_theme(root)
 
         # --- device row
         top = ttk.Frame(root, padding=(10, 8, 10, 0))
@@ -274,21 +273,13 @@ class RewardGui:
             text="保留所有截圖（不自動清理）",
             variable=self.keep_shots_var,
         ).pack(side="right")
-        self.dark_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            count_row,
-            text="深色模式",
-            variable=self.dark_var,
-            style="Switch.TCheckbutton" if self.sv else "TCheckbutton",
-            command=self.toggle_theme,
-        ).pack(side="right")
         self._sync_count()
 
         # --- control buttons
         buttons = ttk.Frame(root, padding=(10, 0))
         buttons.pack(fill="x")
         self.start_btn = ttk.Button(
-            buttons, text="▶ 開始", command=self.start, style="Accent.TButton" if self.sv else "TButton"
+            buttons, text="▶ 開始", command=self.start, style="Accent.TButton"
         )
         self.pause_btn = ttk.Button(buttons, text="⏸ 暫停", command=self.pause)
         self.resume_btn = ttk.Button(buttons, text="▶ 繼續", command=self.resume)
@@ -306,9 +297,7 @@ class RewardGui:
         status = ttk.Frame(root, padding=(10, 8))
         status.pack(fill="x")
         self.state_var = tk.StringVar(value="待命")
-        self.state_label = tk.Label(
-            status, textvariable=self.state_var, font=bold, fg=palette(self.theme_mode)["muted"]
-        )
+        self.state_label = tk.Label(status, textvariable=self.state_var, font=bold, fg=MUTED)
         self.state_label.pack(side="left")
         self.detail_var = tk.StringVar(value="")
         ttk.Label(status, textvariable=self.detail_var).pack(side="left", padx=12)
@@ -328,7 +317,6 @@ class RewardGui:
         self.log.pack(fill="both", expand=True)
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self._apply_colors()
         self._update_buttons()
         self.refresh_device()
         root.after(POLL_MS, self._poll)
@@ -426,22 +414,6 @@ class RewardGui:
         self.state_var.set("待命")
         self.detail_var.set("")
         messagebox.showerror("更新失敗", message, parent=self.root)
-
-    # ------------------------------------------------------------ appearance
-
-    def toggle_theme(self) -> None:
-        self.theme_mode = apply_theme(self.root, "dark" if self.dark_var.get() else "light")
-        self.sv = self.theme_mode != "native"
-        self._apply_colors()
-
-    def _apply_colors(self) -> None:
-        """Plain tk widgets are not styled by the ttk theme: colour them to match."""
-        if self.theme_mode == "native":
-            return
-        colors = palette(self.theme_mode)
-        self.state_label.config(bg=colors["bg"])
-        self.preview.config(bg=colors["panel"], fg=colors["muted"])
-        self.log.config(bg=colors["text_bg"], fg=colors["fg"], insertbackground=colors["fg"])
 
     # ------------------------------------------------------------ settings
 
@@ -720,7 +692,7 @@ class RewardGui:
         else:
             message = f"結束：{code}"
         self.state_var.set(message)
-        self.state_label.config(fg=palette(self.theme_mode)["muted"])
+        self.state_label.config(fg=MUTED)
         self._append_log(f"===== {message}，共收取 {self.rewards} 個獎勵 =====\n")
         self.refresh_device()
 

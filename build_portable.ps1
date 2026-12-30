@@ -43,8 +43,6 @@ foreach ($name in $adbFiles) {
     --hidden-import cv2 `
     --hidden-import numpy `
     --hidden-import tkinter `
-    --hidden-import sv_ttk `
-    --collect-data sv_ttk `
     --add-data "$PSScriptRoot\scripts;scripts" `
     --add-data "$PSScriptRoot\reward_collector\assets;reward_collector\assets" `
     --add-data "$adbBin;platform-tools" `

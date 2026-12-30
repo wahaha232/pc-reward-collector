@@ -2,7 +2,6 @@
 
 | 元件 | 用途 | 授權 | 來源 |
 | --- | --- | --- | --- |
-| Sun Valley ttk theme（sv-ttk 2.6） | 視窗介面主題（淺色／深色） | MIT | https://github.com/rdbende/Sun-Valley-ttk-theme （PyPI：`sv-ttk`） |
 | Fluent UI Emoji「Wrapped gift」3D | 執行檔與視窗圖示（`reward_collector/assets/icon/app.ico`、`app.png`） | MIT（Copyright (c) Microsoft Corporation） | https://github.com/microsoft/fluentui-emoji ；授權全文：`reward_collector/assets/icon/LICENSE-fluentui-emoji.txt` |
 | Pillow | 截圖處理、預覽圖 | MIT-CMU（HPND） | https://python-pillow.org |
 | OpenCV（opencv-python） | 關閉鈕／`>>` 影像比對 | Apache-2.0 | https://opencv.org |
