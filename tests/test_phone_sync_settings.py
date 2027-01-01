@@ -26,7 +26,7 @@ from tests.test_tab_paths import TARGET, make_app, snap
 
 class AHealthSettingsTest(unittest.TestCase):
     def test_walk_strip_has_30_pages(self):
-        self.assertEqual(AHealthApp.tab_scrolls["步行"], TabScroll(pages=30, horizontal=True, at_y=0.36))
+        self.assertEqual(AHealthApp.tab_scrolls["隨機點數"], TabScroll(pages=30, horizontal=True, at_y=0.36))
 
     def test_balance_is_the_top_right_pill_on_the_real_screen(self):
         app = make_real(AHealthApp)

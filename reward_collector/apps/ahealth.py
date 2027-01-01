@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 
+from .. import ahealth_home as home
 from .. import plant_rules as plant
 from ..adb import AdbError
 from ..claim_rules import RECEIVED_SHEET
@@ -17,6 +18,19 @@ PILLS = (
     ("每走500步", (0, 0, 0), (180, 80, 70)),  # step page: black pills on a white card
     ("每睡滿2小時", (105, 60, 150), (125, 150, 235)),  # sleep page: periwinkle on navy
 )
+
+
+def is_dark_pill(snapshot: Snapshot, bounds: Bounds) -> bool:
+    """A claimable 「領取」 is white on black; True as well when the picture cannot be read."""
+    try:
+        import cv2
+        import numpy as np
+
+        image = cv2.imdecode(np.fromfile(str(snapshot.image), np.uint8), cv2.IMREAD_GRAYSCALE)
+        part = image[bounds.y1 : bounds.y2, bounds.x1 : bounds.x2]
+        return part.size == 0 or float((part < 90).mean()) > 0.3
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def pill_lines(snapshot: Snapshot) -> list[OcrLine]:
@@ -62,12 +76,11 @@ class AHealthApp(BaseApp):
     package = "com.tracerofficial"
     use_nodes = False
     # Home strip + walk + sleep like the phone guard 1.2.64 (user 2026-11-14 / 11-25).
-    collection_tabs = ("首頁", "步行", "睡眠")
+    collection_tabs = ("首頁", home.STEP_TAB, "睡眠", home.REWARD_TAB)
     tab_points = {
-        "首頁": (150, 2550),
-        "福利": (720, 2550),
+        "首頁": (197, 2366),  # y=2550 is an ad banner since 2027-01-01
     }
-    tab_paths = {"步行": ("首頁", "步行"), "睡眠": ("首頁", "睡眠")}
+    tab_paths = {"睡眠": ("首頁", "睡眠")}
     # Never scroll the home page far down: "更多健康習慣" starts exercise
     # tracking. Since 12-18 a 「完整記錄飲食」 card at the top pushes the
     # 健康年齡獎勵 strip behind the tab bar and the 步行/睡眠 cards off screen,
@@ -77,9 +90,10 @@ class AHealthApp(BaseApp):
         "首頁": TabScroll(pages=6, horizontal=True, at_y=0.75),
         # One coin per 500 steps, about 2 per screen: 20,000 steps are 40 coins.
         # Scrolling stops early once a swipe changes nothing (phone 1.2.71).
-        "步行": TabScroll(pages=30, horizontal=True, at_y=0.36),
+        home.STEP_TAB: TabScroll(pages=30, horizontal=True, at_y=0.36),
         "睡眠": TabScroll(pages=3, horizontal=True, at_y=0.77),
     }
+    fresh_after_swipe = (home.STEP_TAB,)
     alt_chrome_terms = ("領取步數點數", "每500步數獲得隨機點數", "每睡滿2小時可獲得隨機點數", "每週睡眠報告", "新增睡眠", *plant.MARKERS)
     # 「聽聽好話」 survey dialog on the home page (run_20261217_105911): close it
     # with its round ✕, never tap 「參與問卷調查」 (no points, opens a survey).
@@ -136,8 +150,11 @@ class AHealthApp(BaseApp):
         "觀看",
         "看影片",
         "問卷",
+        "飲食",  # "記錄 1 餐並領取點數" opens the meal log (2027-01-01)
+        "記錄",
+        "錄1餐",
     )
-    chrome_terms = ("首頁", "健康年齡", "福利", "禮物商店")
+    chrome_terms = ("首頁", "我的健康", "健康年齡", "福利", "禮物商店")
     page_markers = ("付款記錄", "瀏覽遊戲", "玩遊戲賺取點數")
     # Top-right points pill ("P 80,983" / "85 , 306") confirms 獲得更多積分 ad
     # rewards when the received sheet does not appear (phone 12-07).
@@ -155,8 +172,7 @@ class AHealthApp(BaseApp):
     max_repeat_per_target = 2
 
     # Home-page titles to bring into the upper half before the step runs.
-    HOME_REVEAL = {"首頁": "健康年齡獎勵", "步行": "步行", "睡眠": "睡眠"}
-    HOME_STRIP_TITLE = "健康年齡獎勵"
+    HOME_REVEAL = {"首頁": home.STRIP_TITLE, "睡眠": "睡眠"}
     HOME_STOP_TITLE = "更多健康習慣"
     REVEAL_TOP = 0.15
     REVEAL_BOTTOM = 0.55  # strip title: its cards must clear the tab bar
@@ -165,10 +181,10 @@ class AHealthApp(BaseApp):
     # Windows OCR misses the bold 「睡眠」 card title next to the moon icon
     # (run_20261222_112508); the card's 「睡眠時間」 line is read and tappable.
     CARD_HINTS = {"睡眠": "睡眠時間"}
-    # The strip's cards sit about 0.05-0.18 h under its title (12-18 screens).
-    STRIP_SWIPE_BELOW = 0.10
+    # Title over each sideways strip, and how far under it the strip is slid.
+    STRIPS = {"首頁": (home.STRIP_TITLE, 0.05), home.STEP_TAB: (home.STEP_TITLE, 0.075)}
 
-    # 福利 > 培育植物 (phone guard 1.2.98-1.2.101), after the normal tabs.
+    # 獎勵 (福利 before 2027-01-01) > 培育植物 (phone guard 1.2.98-1.2.101), after the normal tabs.
     PLANT_SHEETS = ("明天的獎勵", "簽到", "營養補充品", "收集水", "隨機獎勵")
     # An ad can end on the plant page, so these are opened again until they say they are done.
     PLANT_AD_SHEETS = frozenset({"營養補充品", "收集水", "隨機獎勵"})
@@ -193,7 +209,7 @@ class AHealthApp(BaseApp):
         self._collect_plant(result)
 
     def _collect_plant(self, result) -> None:
-        self.logger.console(f"[{self.name}] 福利：培育植物")
+        self.logger.console(f"[{self.name}] 培育植物")
         self.logger.event("plant_start", app=self.key, rewards=result.rewards)
         if not self._open_plant():
             self.logger.console(f"[{self.name}] 培育植物打不開，略過")
@@ -232,9 +248,9 @@ class AHealthApp(BaseApp):
             if attempt:
                 time.sleep(2.0)  # a fresh start is still loading, or shows a dialog
                 self.dismiss_popups()
-            if not self.open_tab("福利"):
+            if not self.open_tab(home.REWARD_TAB) and not self.open_tab("福利"):
                 continue
-            entry = plant.entry(self.capture("plant_entry").ocr)
+            entry = self._find_plant_entry()
             if entry is None or not self._plant_tap(entry, "plant_open"):
                 continue
             for index in range(6):
@@ -243,6 +259,18 @@ class AHealthApp(BaseApp):
                     return True
         self.logger.event("plant_entry_missing", app=self.key)
         return False
+
+    def _find_plant_entry(self) -> OcrLine | None:
+        """培育植物's 領取, scrolled clear of the tab bar."""
+        for page in range(5):
+            snapshot = self.capture(f"plant_entry_{page}")
+            entry = plant.entry(snapshot.ocr)
+            top = home.bar_top(snapshot.ocr)
+            if entry is not None and (top is None or entry.center[1] < top):
+                return entry
+            self._scroll_page(TabScroll(pages=1), snapshot)
+            time.sleep(1.0)
+        return None
 
     def _plant_tap(self, line: OcrLine, event: str) -> bool:
         self.logger.event(event, app=self.key, text=line.text, center=line.center)
@@ -445,7 +473,44 @@ class AHealthApp(BaseApp):
         y = double.center[1] + int(height * 0.064) if double else received.center[1] + int(height * 0.066)
         return OcrLine("完成", Bounds(width // 2 - 150, y - 40, width // 2 + 150, y + 40))
 
+    def _candidate_allowed(self, candidate, snapshot: Snapshot) -> bool:
+        ocr = snapshot.ocr
+        if not home.allowed(candidate.text, candidate.center, ocr, getattr(self, "_collect_tab", "")):
+            return False
+        # The new layout's strips grey out what is not earned yet; OCR reads it all the same.
+        new_layout = home.find(ocr, home.STRIP_TITLE) or home.find(ocr, home.STEP_TITLE)
+        pill = normalize_loose(candidate.text).lstrip("0○oq") == "領取"
+        return not (new_layout and pill and not home.found_sheet(ocr)) or is_dark_pill(snapshot, candidate.bounds)
+
+    def _recover_main_screen(self, snapshot: Snapshot) -> bool:
+        return self._close_clue_sheet(snapshot) or super()._recover_main_screen(snapshot)
+
+    def _close_clue_sheet(self, snapshot: Snapshot) -> bool:
+        """Drag 「下一個隱藏點的線索」 down; Back over 首頁 opens the leave dialog."""
+        if not home.clue_sheet(snapshot.ocr):
+            return False
+        self.logger.event("clue_sheet_close", app=self.key)
+        width, height = self._dims(snapshot)
+        self.adb.swipe(width // 2, int(height * 0.42), width // 2, int(height * 0.92), 300)
+        time.sleep(1.2)
+        if home.clue_sheet(self.capture("clue_sheet_check").ocr):
+            self._plant_restart("clue_sheet")
+        return True
+
+    def open_tab(self, tab: str) -> bool:
+        self._close_clue_sheet(self.capture(f"tab_{tab}_clue"))
+        if tab != home.STEP_TAB:
+            return super().open_tab(tab)
+        return super().open_tab("首頁") and self._reveal_home_text(home.STEP_TITLE, exact=False)
+
     def _open_tab_step(self, tab: str) -> bool:
+        if tab != "首頁" and tab in home.BAR_TABS:
+            line = home.bar_tab(self.capture(f"tab_{tab}_bar").ocr, tab)
+            if line is None:
+                self.logger.event("tab_not_found", app=self.key, tab=tab)
+                return False
+            self.logger.event("open_tab", app=self.key, tab=tab, source="ocr", center=line.center)
+            return self._tap_checked(line.center, tab, "tab") and self._watch_after_tab_tap(tab, False)
         if tab != "首頁" and tab in self.HOME_REVEAL:
             self._reveal_home_text(self.HOME_REVEAL[tab], exact=True)
         opened = super()._open_tab_step(tab)
@@ -509,11 +574,12 @@ class AHealthApp(BaseApp):
         return False
 
     def _scroll_page(self, spec: TabScroll, snapshot: Snapshot | None) -> None:
-        if spec.horizontal and getattr(self, "_collect_tab", None) == "首頁" and snapshot is not None:
-            line = self._home_line(snapshot, self.HOME_STRIP_TITLE, exact=False)
+        strip = self.STRIPS.get(getattr(self, "_collect_tab", None))
+        if spec.horizontal and strip and snapshot is not None:
+            line = self._home_line(snapshot, strip[0], exact=False)
             if line is not None:
                 width, height = self._dims(snapshot)
-                y = int(line.center[1] + height * self.STRIP_SWIPE_BELOW)
+                y = int(line.center[1] + height * strip[1])
                 if y < height * 0.8:
                     self.adb.swipe(int(width * 0.85), y, int(width * 0.15), y, 400)
                     return

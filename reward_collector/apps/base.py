@@ -128,6 +128,8 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
     # a sub-page (no bottom tab bar) shows (S22).
     tab_paths: dict[str, tuple[str, ...]] = {}
     tab_scrolls: dict[str, TabScroll] = {}
+    # Strips whose next coins stand where the collected ones stood.
+    fresh_after_swipe: tuple[str, ...] = ()
     alt_chrome_terms: tuple[str, ...] = ()
     # S23: "完成" of a received sheet, screens that must never be touched, and
     # whether a reward button that just vanished counts as a collected reward.
@@ -819,6 +821,8 @@ class BaseApp(AdSessionMixin, TargetFinderMixin, TabNavMixin, UserGuardMixin):
                     scrolled += 1
                     self.logger.event("scroll_more", app=self.key, tab=tab, page=scrolled)
                     self._scroll_page(scroll, snapshot)
+                    if tab in self.fresh_after_swipe:
+                        attempts.clear()
                     time.sleep(1.2)
                     extra += 1
                     continue

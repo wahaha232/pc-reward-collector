@@ -26,9 +26,9 @@ def make_app():
 
 class SettingsTest(unittest.TestCase):
     def test_settings(self):
-        self.assertEqual(AHealthApp.collection_tabs, ("首頁", "步行", "睡眠"))
-        self.assertEqual(AHealthApp.tab_paths, {"步行": ("首頁", "步行"), "睡眠": ("首頁", "睡眠")})
-        self.assertEqual(set(AHealthApp.tab_scrolls), {"首頁", "步行", "睡眠"})
+        self.assertEqual(AHealthApp.collection_tabs, ("首頁", "隨機點數", "睡眠", "獎勵"))
+        self.assertEqual(AHealthApp.tab_paths, {"睡眠": ("首頁", "睡眠")})
+        self.assertEqual(set(AHealthApp.tab_scrolls), {"首頁", "隨機點數", "睡眠"})
         self.assertTrue(all(spec.horizontal for spec in AHealthApp.tab_scrolls.values()))
         self.assertEqual(AHealthApp.done_terms, ("完成",))
         self.assertIn("睡眠模式已開啟", AHealthApp.blocker_screens)

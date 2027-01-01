@@ -2,7 +2,7 @@
 
 import os
 
-__version__ = "0.5.5"
+__version__ = "0.5.6"
 
 # numpy's OpenBLAS reserves ~30 MB per CPU thread at import; no matrix maths here.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
